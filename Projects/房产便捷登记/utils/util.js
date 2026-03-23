@@ -49,7 +49,7 @@ const ensurePrefix = (value, prefix) => {
 
 const buildAddressLabel = record => {
   return [
-    ensurePrefix(record.community, '小区'),
+    ensurePrefix(record.community, '🏠'),
     ensureSuffix(record.building, '栋', ['栋', '幢', '座', '号楼']),
     ensureSuffix(record.unit, '单元', ['单元']),
     ensureSuffix(record.room, '室', ['室'])

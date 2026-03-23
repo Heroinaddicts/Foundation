@@ -23,8 +23,8 @@ Page({
     pageEnd: 0,
     hasPrevPage: false,
     hasNextPage: false,
-    emptyStateTitle: '还没有房源记录',
-    emptyStateDescription: '点击“新增记录”，先把第一套房源录进去。'
+    emptyStateTitle: '还没有房源信息',
+    emptyStateDescription: '点击“新增信息”，先把第一套房源录进去。'
   },
 
   onShow() {
@@ -110,10 +110,10 @@ Page({
       filteredCount: filteredRecords.length,
       hasActiveSearch: !!`${keyword || ''}`.trim(),
       ...pageState,
-      emptyStateTitle: records.length ? '没有匹配的房源' : '还没有房源记录',
+      emptyStateTitle: records.length ? '没有匹配的房源' : '还没有房源信息',
       emptyStateDescription: records.length
-        ? '试试更短的关键词，或者清空查找后翻页浏览全部记录。'
-        : '点击“新增记录”，先把第一套房源录进去。'
+        ? '试试更短的关键词，或者清空查找后翻页浏览全部信息。'
+        : '点击“新增信息”，先把第一套房源录进去。'
     })
   },
 
@@ -196,7 +196,7 @@ Page({
     const { id, address } = e.currentTarget.dataset
 
     wx.showModal({
-      title: '删除记录',
+      title: '删除信息',
       content: `确定删除 ${address} 吗？`,
       confirmText: '删除',
       confirmColor: '#c64747',

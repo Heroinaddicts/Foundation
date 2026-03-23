@@ -2,7 +2,7 @@
   <view class="page-shell">
     <view class="hero-card">
       <view class="hero-copy">
-        <text class="hero-title">房产便捷记录</text>
+        <text class="hero-title">房产便捷信息</text>
         <text class="hero-tag">本地保存</text>
       </view>
     </view>
@@ -18,9 +18,9 @@
 
     <view class="list-header">
       <view>
-        <text class="section-title">全部记录</text>
+        <text class="section-title">全部信息</text>
       </view>
-      <button class="list-add-button" bindtap="goToCreatePage">新增记录</button>
+      <button class="list-add-button" bindtap="goToCreatePage">新增信息</button>
     </view>
 
     <block wx:if="{{pagedRecords.length}}">
@@ -45,7 +45,7 @@
           <view class="info-row info-row--metrics">
             <view class="info-block metric-block">
               <text class="metric-label">房源</text>
-              <text class="metric-value">{{item.property}}</text>
+              <text class="metric-value">{{item.property || '未填写'}}</text>
             </view>
             <view class="info-block metric-block">
               <text class="metric-label">价格</text>

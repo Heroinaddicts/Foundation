@@ -34,7 +34,7 @@ Page({
 
   syncNavigationTitle(isEditing) {
     wx.setNavigationBarTitle({
-      title: isEditing ? '编辑记录' : '新增记录'
+      title: isEditing ? '编辑信息' : '新增信息'
     })
   },
 
@@ -43,7 +43,7 @@ Page({
 
     if (!record) {
       wx.showToast({
-        title: '记录不存在',
+        title: '信息不存在',
         icon: 'none'
       })
 
@@ -114,8 +114,7 @@ Page({
       { key: 'community', label: '小区' },
       { key: 'building', label: '楼栋' },
       { key: 'unit', label: '单元' },
-      { key: 'room', label: '门牌号' },
-      { key: 'property', label: '房源' }
+      { key: 'room', label: '门牌号' }
     ]
 
     const missingField = requiredFields.find(item => !`${form[item.key] || ''}`.trim())
@@ -150,7 +149,7 @@ Page({
     if (duplicateRecord) {
       wx.showModal({
         title: '地址已存在',
-        content: `${buildAddressLabel(duplicateRecord)} 已有记录，是否覆盖原内容？`,
+        content: `${buildAddressLabel(duplicateRecord)} 已有信息，是否覆盖原内容？`,
         confirmText: '覆盖保存',
         confirmColor: '#1f6a54',
         success: result => {
@@ -199,7 +198,7 @@ Page({
     writeRecords(nextRecords)
 
     wx.showToast({
-      title: wasEditing ? '记录已更新' : '记录已保存',
+      title: wasEditing ? '信息已更新' : '信息已保存',
       icon: 'success'
     })
 
