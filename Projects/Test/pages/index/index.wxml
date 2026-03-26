@@ -1,0 +1,124 @@
+<view class="page home-page">
+  <view class="hero">
+    <view class="hero-top">
+      <text class="hero-kicker">{{hero.kicker}}</text>
+      <text class="hero-badge">{{hero.badge}}</text>
+    </view>
+    <text class="hero-title">{{hero.title}}</text>
+    <text class="hero-desc">{{hero.desc}}</text>
+    <view class="hero-metrics">
+      <view class="hero-metric" wx:for="{{metrics}}" wx:key="label">
+        <view class="hero-metric-box">
+          <text class="hero-metric-value">{{item.value}}</text>
+          <text class="hero-metric-label">{{item.label}}</text>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view class="nav-wrap">
+    <scroll-view class="nav-scroll" scroll-x enable-flex="true" show-scrollbar="false">
+      <view class="nav-pill {{item.navClass}}" wx:for="{{navs}}" wx:key="key" data-path="{{item.path}}" bindtap="goPage">
+        {{item.title}}
+      </view>
+    </scroll-view>
+  </view>
+
+  <view class="section card">
+    <view class="section-head">
+      <text class="section-title">会员权益卡</text>
+      <text class="tag">{{memberCard.level}}</text>
+    </view>
+    <view class="row">
+      <view>
+        <text class="list-main">{{memberCard.name}}</text>
+        <text class="list-sub">{{memberCard.planName}}</text>
+      </view>
+      <view class="list-right">
+        <text class="list-main price-text">{{memberCard.price}}</text>
+        <text class="list-sub">{{memberCard.points}}</text>
+      </view>
+    </view>
+    <view class="divider"></view>
+    <view class="list-item">
+      <view class="row">
+        <view>
+          <text class="list-main">积分到账规则</text>
+          <text class="list-sub">充值后立即增加对应积分</text>
+        </view>
+        <text class="value-strong">{{memberCard.points}}</text>
+      </view>
+    </view>
+    <view class="list-item">
+      <view class="row">
+        <view>
+          <text class="list-main">每日自动扣减</text>
+          <text class="list-sub">不要求当天消费，系统自动执行</text>
+        </view>
+        <text class="value-strong">{{memberCard.dailyDeduct}}</text>
+      </view>
+    </view>
+    <view class="list-item">
+      <view class="row">
+        <view>
+          <text class="list-main">设备赠送</text>
+          <text class="list-sub">作为充值权益处理</text>
+        </view>
+        <text class="value-strong">{{memberCard.deviceGift}}</text>
+      </view>
+    </view>
+    <text class="empty-note">{{memberCard.nextDeduct}}</text>
+    <view class="button-row">
+      <view class="button-col">
+        <button class="button-primary" bindtap="showRechargeDemo">模拟充值</button>
+      </view>
+      <view class="button-col">
+        <button class="button-secondary" bindtap="showRuleIntro">查看规则</button>
+      </view>
+    </view>
+  </view>
+
+  <view class="section card">
+    <view class="section-head">
+      <text class="section-title">账户概览</text>
+      <text class="section-subtitle">假数据</text>
+    </view>
+    <view class="stats-grid">
+      <view class="stats-item" wx:for="{{benefits}}" wx:key="label">
+        <view class="stats-box">
+          <text class="stats-value">{{item.value}}</text>
+          <text class="stats-label">{{item.label}}</text>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view class="section card">
+    <view class="section-head">
+      <text class="section-title">核心业务规则</text>
+      <text class="section-subtitle">按你的需求整理</text>
+    </view>
+    <view class="list-item" wx:for="{{rules}}" wx:key="*this">
+      <text class="list-main">{{index + 1}}. {{item}}</text>
+    </view>
+  </view>
+
+  <view class="section card">
+    <view class="section-head">
+      <text class="section-title">积分流水</text>
+      <text class="section-subtitle">展示每日自动扣减</text>
+    </view>
+    <view class="list-item" wx:for="{{deductions}}" wx:key="id">
+      <view class="row">
+        <view>
+          <text class="list-main">{{item.title}}</text>
+          <text class="list-sub">{{item.date}}</text>
+        </view>
+        <view class="list-right">
+          <text class="list-main price-text">{{item.delta}}</text>
+          <text class="list-sub">{{item.balance}}</text>
+        </view>
+      </view>
+    </view>
+  </view>
+</view>

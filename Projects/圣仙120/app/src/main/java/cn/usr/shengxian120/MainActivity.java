@@ -32,7 +32,7 @@ import android.widget.TextView;
 
 public class MainActivity extends Activity {
     private static final String START_URL =
-            "https://mp.usr.cn/draw/s.html?s=u9u322g0v0&a=aHR0cHM6Ly9hcGltcC51c3IuY24vdXNyQ2xvdWQ=#";
+            "https://mp.usr.cn/usr-draw/s.html?s=ah4k799619&a=aHR0cHM6Ly9hcGltcC51c3IuY24vdXNyQ2xvdWQ=&l=cn";
 
     private static final String ADAPTATION_SCRIPT_TEMPLATE = """
             (() => {

@@ -1,0 +1,19 @@
+{
+  "pages": [
+    "pages/index/index",
+    "pages/mall/index",
+    "pages/distribution/index",
+    "pages/merchant/index"
+  ],
+  "window": {
+    "navigationBarTextStyle": "white",
+    "navigationBarTitleText": "岁岁会员积分商城",
+    "navigationBarBackgroundColor": "#8c5b2d",
+    "backgroundColor": "#f6efe4",
+    "backgroundTextStyle": "light"
+  },
+  "style": "v2",
+  "componentFramework": "glass-easel",
+  "sitemapLocation": "sitemap.json",
+  "lazyCodeLoading": "requiredComponents"
+}

@@ -1,0 +1,438 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>MainWindow</class>
+ <widget class="QMainWindow" name="MainWindow">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>980</width>
+    <height>720</height>
+   </rect>
+  </property>
+  <property name="minimumSize">
+   <size>
+    <width>900</width>
+    <height>660</height>
+   </size>
+  </property>
+  <property name="windowTitle">
+   <string>EXE 打包工具</string>
+  </property>
+  <property name="styleSheet">
+   <string notr="true">QMainWindow {
+	background-color: #0f1b2d;
+}
+
+QWidget {
+	background-color: #0f1b2d;
+	color: #e6edf7;
+	font-family: &quot;Microsoft YaHei&quot;;
+	font-size: 10pt;
+}
+
+QFrame#CentralFrame {
+	background-color: #162338;
+	border: 1px solid #2d405c;
+	border-radius: 12px;
+}
+
+QFrame#HeaderFrame {
+	background-color: #1b2a42;
+	border: 1px solid #304461;
+	border-radius: 10px;
+}
+
+QLabel#LabelTitle {
+	font-size: 18pt;
+	font-weight: bold;
+	color: #ffffff;
+}
+
+QLabel#LabelDesc {
+	font-size: 10pt;
+	color: #9fb2cc;
+}
+
+QGroupBox {
+	border: 1px solid #304461;
+	border-radius: 10px;
+	margin-top: 14px;
+	padding-top: 12px;
+	font-size: 11pt;
+	font-weight: bold;
+	color: #ffffff;
+	background-color: #18263c;
+}
+
+QGroupBox::title {
+	subcontrol-origin: margin;
+	left: 14px;
+	padding: 0 4px 0 4px;
+}
+
+QLabel {
+	color: #dbe6f5;
+}
+
+QLineEdit, QPlainTextEdit {
+	background-color: #0f1b2d;
+	border: 1px solid #31435d;
+	border-radius: 8px;
+	padding: 8px;
+	color: #f2f6fc;
+	selection-background-color: #3c7cff;
+	selection-color: #ffffff;
+}
+
+QLineEdit:focus, QPlainTextEdit:focus {
+	border: 1px solid #4d8dff;
+}
+
+QPushButton {
+	background-color: #2b6de5;
+	border: 1px solid #4784f0;
+	border-radius: 8px;
+	padding: 8px 18px;
+	color: #ffffff;
+	font-weight: bold;
+	min-height: 20px;
+}
+
+QPushButton:hover {
+	background-color: #3a7cf2;
+}
+
+QPushButton:pressed {
+	background-color: #245fc9;
+}
+
+QPushButton#PushBtnBuild {
+	background-color: #1fa36b;
+	border: 1px solid #34bc81;
+	font-size: 11pt;
+	min-height: 34px;
+}
+
+QPushButton#PushBtnBuild:hover {
+	background-color: #27b879;
+}
+
+QPushButton#PushBtnBuild:pressed {
+	background-color: #1a8a5a;
+}
+
+QStatusBar {
+	background-color: #152238;
+	color: #9fb2cc;
+}</string>
+  </property>
+  <widget class="QWidget" name="centralwidget">
+   <layout class="QVBoxLayout" name="verticalLayoutRoot">
+    <property name="spacing">
+     <number>14</number>
+    </property>
+    <property name="leftMargin">
+     <number>18</number>
+    </property>
+    <property name="topMargin">
+     <number>18</number>
+    </property>
+    <property name="rightMargin">
+     <number>18</number>
+    </property>
+    <property name="bottomMargin">
+     <number>18</number>
+    </property>
+    <item>
+     <widget class="QFrame" name="CentralFrame">
+      <property name="frameShape">
+       <enum>QFrame::Shape::StyledPanel</enum>
+      </property>
+      <property name="frameShadow">
+       <enum>QFrame::Shadow::Raised</enum>
+      </property>
+      <layout class="QVBoxLayout" name="verticalLayoutMain">
+       <property name="spacing">
+        <number>14</number>
+       </property>
+       <property name="leftMargin">
+        <number>18</number>
+       </property>
+       <property name="topMargin">
+        <number>18</number>
+       </property>
+       <property name="rightMargin">
+        <number>18</number>
+       </property>
+       <property name="bottomMargin">
+        <number>18</number>
+       </property>
+       <item>
+        <widget class="QFrame" name="HeaderFrame">
+         <property name="minimumSize">
+          <size>
+           <width>0</width>
+           <height>72</height>
+          </size>
+         </property>
+         <property name="maximumSize">
+          <size>
+           <width>16777215</width>
+           <height>90</height>
+          </size>
+         </property>
+         <property name="frameShape">
+          <enum>QFrame::Shape::StyledPanel</enum>
+         </property>
+         <property name="frameShadow">
+          <enum>QFrame::Shadow::Raised</enum>
+         </property>
+         <layout class="QHBoxLayout" name="horizontalLayoutHeader">
+          <property name="leftMargin">
+           <number>18</number>
+          </property>
+          <property name="topMargin">
+           <number>12</number>
+          </property>
+          <property name="rightMargin">
+           <number>18</number>
+          </property>
+          <property name="bottomMargin">
+           <number>12</number>
+          </property>
+          <item>
+           <layout class="QVBoxLayout" name="verticalLayoutHeaderText">
+            <property name="spacing">
+             <number>4</number>
+            </property>
+            <item>
+             <widget class="QLabel" name="LabelTitle">
+              <property name="text">
+               <string>EXE 打包工具</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+              <widget class="QLabel" name="LabelDesc">
+               <property name="text">
+                <string>填写进程名关键字列表，选择目标 EXE，生成新的封装启动程序</string>
+               </property>
+              </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <spacer name="horizontalSpacerHeader">
+            <property name="orientation">
+             <enum>Qt::Orientation::Horizontal</enum>
+            </property>
+            <property name="sizeHint" stdset="0">
+             <size>
+              <width>40</width>
+              <height>20</height>
+             </size>
+            </property>
+           </spacer>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="GroupBoxTarget">
+         <property name="title">
+          <string>目标程序设置</string>
+         </property>
+         <layout class="QGridLayout" name="gridLayoutTarget">
+          <property name="spacing">
+           <number>12</number>
+          </property>
+          <item row="0" column="0">
+           <widget class="QLabel" name="LabelExe">
+            <property name="minimumSize">
+             <size>
+              <width>90</width>
+              <height>0</height>
+             </size>
+            </property>
+            <property name="text">
+             <string>目标 EXE</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QLineEdit" name="LineEditExe">
+            <property name="minimumSize">
+             <size>
+              <width>0</width>
+              <height>38</height>
+             </size>
+            </property>
+            <property name="placeholderText">
+             <string>请选择要打包进去的 exe 文件</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="2">
+           <widget class="QPushButton" name="PushBtnSelectExe">
+            <property name="minimumSize">
+             <size>
+              <width>120</width>
+              <height>38</height>
+             </size>
+            </property>
+            <property name="text">
+             <string>选择 EXE</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="LabelOutput">
+            <property name="minimumSize">
+             <size>
+              <width>90</width>
+              <height>0</height>
+             </size>
+            </property>
+            <property name="text">
+             <string>输出文件</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QLineEdit" name="LineEditOutput">
+            <property name="minimumSize">
+             <size>
+              <width>0</width>
+              <height>38</height>
+             </size>
+            </property>
+            <property name="placeholderText">
+             <string>请选择生成后的 exe 保存位置</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="2">
+           <widget class="QPushButton" name="PushBtnSelectOutput">
+            <property name="minimumSize">
+             <size>
+              <width>120</width>
+              <height>38</height>
+             </size>
+            </property>
+            <property name="text">
+             <string>选择输出</string>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="0">
+           <widget class="QLabel" name="LabelStubHint">
+            <property name="text">
+             <string>说明</string>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="1" colspan="2">
+            <widget class="QLabel" name="LabelHintText">
+             <property name="text">
+              <string>生成的新 EXE 启动时会先申请一次管理员权限，然后在当前目录生成 ProcessKiller.exe、ProcessKiller.config.txt 和对应的批处理 bat 文件，再同时执行这个 bat 文件和被打包进去的目标 EXE。后续操作都会继承这次管理员权限，不再重复弹出。</string>
+             </property>
+             <property name="wordWrap">
+              <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="GroupBoxProcessList">
+         <property name="title">
+          <string>拦截进程关键字</string>
+          </property>
+         <layout class="QVBoxLayout" name="verticalLayoutProcessList">
+          <property name="spacing">
+           <number>10</number>
+          </property>
+          <item>
+            <widget class="QLabel" name="LabelProcessListTip">
+             <property name="text">
+             <string>填写需要拦截的进程名关键字。支持每行一个关键字，也支持用分号分隔多个关键字。匹配规则是“包含匹配”，也就是填入 金杯外挂 等价于匹配 *金杯外挂*。封装后的 EXE 会把这些关键字记录到 ProcessKiller.config.txt，再由生成的 bat 调用 ProcessKiller.exe 持续结束匹配进程。</string>
+             </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPlainTextEdit" name="PlainTextEditProcessNames">
+            <property name="minimumSize">
+             <size>
+              <width>0</width>
+              <height>180</height>
+             </size>
+            </property>
+            <property name="tabChangesFocus">
+             <bool>false</bool>
+            </property>
+            <property name="lineWrapMode">
+             <enum>QPlainTextEdit::LineWrapMode::NoWrap</enum>
+            </property>
+            <property name="placeholderText">
+             <string>金牌外挂
+苏芳外挂vip
+或
+金牌外挂;苏芳外挂vip</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayoutBottom">
+         <property name="spacing">
+          <number>12</number>
+         </property>
+         <item>
+          <spacer name="horizontalSpacerBottom">
+           <property name="orientation">
+            <enum>Qt::Orientation::Horizontal</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>40</width>
+             <height>20</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+         <item>
+          <widget class="QPushButton" name="PushBtnBuild">
+           <property name="minimumSize">
+            <size>
+             <width>180</width>
+             <height>52</height>
+            </size>
+           </property>
+           <property name="text">
+            <string>生成新的 EXE</string>
+           </property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+      </layout>
+     </widget>
+    </item>
+   </layout>
+  </widget>
+  <widget class="QStatusBar" name="statusbar">
+   <property name="sizeGripEnabled">
+    <bool>false</bool>
+   </property>
+  </widget>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>
