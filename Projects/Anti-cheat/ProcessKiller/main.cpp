@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cwchar>
 #include <cwctype>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -48,29 +49,122 @@ namespace {
         return value;
     }
 
+    static std::wstring NormalizePattern(std::wstring value)
+    {
+        value = Trim(value);
+        while (!value.empty() && value.front() == L'*') {
+            value.erase(value.begin());
+        }
+        while (!value.empty() && value.back() == L'*') {
+            value.pop_back();
+        }
+
+        return ToLower(Trim(value));
+    }
+
     static std::vector<std::wstring> SplitPatterns(const std::wstring& value)
     {
         std::vector<std::wstring> patterns;
 
         size_t start = 0;
         while (start <= value.size()) {
-            const size_t separator = value.find(L';', start);
-            const size_t length =
-                (separator == std::wstring::npos) ? (value.size() - start) : (separator - start);
-
-            std::wstring item = Trim(value.substr(start, length));
-            if (!item.empty()) {
-                patterns.push_back(ToLower(item));
+            size_t separator = start;
+            while (separator < value.size() &&
+                   value[separator] != L';' &&
+                   value[separator] != L'\n' &&
+                   value[separator] != L'\r' &&
+                   value[separator] != 0xFF1B) {
+                ++separator;
             }
 
-            if (separator == std::wstring::npos) {
+            std::wstring item = NormalizePattern(value.substr(start, separator - start));
+            if (!item.empty()) {
+                patterns.push_back(item);
+            }
+
+            if (separator >= value.size()) {
                 break;
             }
 
-            start = separator + 1;
+            while (separator < value.size() &&
+                   (value[separator] == L';' ||
+                    value[separator] == L'\n' ||
+                    value[separator] == L'\r' ||
+                    value[separator] == 0xFF1B)) {
+                ++separator;
+            }
+
+            start = separator;
         }
 
         return patterns;
+    }
+
+    static std::wstring Utf8ToWide(const std::string& utf8Text)
+    {
+        if (utf8Text.empty()) {
+            return {};
+        }
+
+        const int requiredChars = MultiByteToWideChar(
+            CP_UTF8,
+            0,
+            utf8Text.data(),
+            static_cast<int>(utf8Text.size()),
+            nullptr,
+            0);
+        if (requiredChars <= 0) {
+            return {};
+        }
+
+        std::wstring wideText(static_cast<size_t>(requiredChars), L'\0');
+        const int convertedChars = MultiByteToWideChar(
+            CP_UTF8,
+            0,
+            utf8Text.data(),
+            static_cast<int>(utf8Text.size()),
+            wideText.data(),
+            requiredChars);
+        if (convertedChars <= 0) {
+            return {};
+        }
+
+        return wideText;
+    }
+
+    static bool ReadUtf8TextFile(const std::wstring& path, std::wstring& outText)
+    {
+        outText.clear();
+
+        std::ifstream file(path, std::ios::binary);
+        if (!file.is_open()) {
+            return false;
+        }
+
+        file.seekg(0, std::ios::end);
+        const std::streamoff fileSize = file.tellg();
+        if (fileSize < 0) {
+            return false;
+        }
+
+        file.seekg(0, std::ios::beg);
+        std::string bytes(static_cast<size_t>(fileSize), '\0');
+        if (fileSize > 0) {
+            file.read(bytes.data(), static_cast<std::streamsize>(fileSize));
+            if (!file.good() && !file.eof()) {
+                return false;
+            }
+        }
+
+        if (bytes.size() >= 3 &&
+            static_cast<unsigned char>(bytes[0]) == 0xEF &&
+            static_cast<unsigned char>(bytes[1]) == 0xBB &&
+            static_cast<unsigned char>(bytes[2]) == 0xBF) {
+            bytes.erase(0, 3);
+        }
+
+        outText = Utf8ToWide(bytes);
+        return fileSize == 0 || !outText.empty();
     }
 
     static bool TryParsePositiveDword(const std::wstring& value, DWORD& outValue)
@@ -121,9 +215,11 @@ namespace {
     {
         std::wcout
             << L"Usage:\n"
-            << L"  ProcessKiller.exe --name=keyword1;keyword2 --interval=100\n\n"
+            << L"  ProcessKiller.exe --name=keyword1;keyword2 --interval=100\n"
+            << L"  ProcessKiller.exe --config=config.txt --interval=100\n\n"
             << L"Options:\n"
-            << L"  --name       Required. Separate multiple keywords with ';'.\n"
+            << L"  --name       Optional. Separate multiple keywords with ';'.\n"
+            << L"  --config     Optional. Read keywords from a UTF-8 text file.\n"
             << L"  --interval   Optional scan interval in milliseconds. Default is 100.\n";
     }
 
@@ -143,6 +239,18 @@ namespace {
             std::wstring optionValue;
             if (TryReadOptionValue(argument, L"--name", argc, argv, index, optionValue)) {
                 const std::vector<std::wstring> splitPatterns = SplitPatterns(optionValue);
+                patterns.insert(patterns.end(), splitPatterns.begin(), splitPatterns.end());
+                continue;
+            }
+
+            if (TryReadOptionValue(argument, L"--config", argc, argv, index, optionValue)) {
+                std::wstring configText;
+                if (!ReadUtf8TextFile(optionValue, configText)) {
+                    std::wcerr << L"Error: failed to read config file " << optionValue << L"\n";
+                    return false;
+                }
+
+                const std::vector<std::wstring> splitPatterns = SplitPatterns(configText);
                 patterns.insert(patterns.end(), splitPatterns.begin(), splitPatterns.end());
                 continue;
             }
@@ -173,7 +281,7 @@ namespace {
         patterns.erase(std::unique(patterns.begin(), patterns.end()), patterns.end());
 
         if (patterns.empty()) {
-            std::wcerr << L"Error: at least one --name keyword is required.\n";
+            std::wcerr << L"Error: at least one keyword is required.\n";
             PrintUsage();
             return false;
         }

@@ -150,6 +150,17 @@ MainWindow::MainWindow(QWidget* parent)
         u8"会把这些关键字记录到固定目录下的 ProcessKiller.config.txt，再由生成的 bat 调用 "
         u8"ProcessKiller.exe 持续结束匹配进程。"));
 
+    ui->LabelHintText->setText(QString::fromUtf8(
+        u8"生成的新 EXE 启动时会先申请一次管理员权限，然后把 ProcessKiller.exe、"
+        u8"ProcessKiller.config.txt 和 ProcessKiller.bat 写到 %LOCALAPPDATA%\\AntiCheatRuntime，"
+        u8"再同时执行这个 bat 文件和被打包进去的目标 EXE。每次运行前会先结束同路径下旧的 "
+        u8"ProcessKiller.exe，并覆盖旧配置和批处理文件。"));
+    ui->LabelProcessListTip->setText(QString::fromUtf8(
+        u8"填写需要拦截的进程名关键字。支持每行一个关键字，也支持用分号分隔多个关键字。"
+        u8"匹配规则是“包含匹配”，填入 金杯外挂 等价于匹配 *金杯外挂*；如果手动写 "
+        u8"*金杯外挂* 也会按同样规则处理。封装后的 EXE 会把这些关键字记录到固定目录下的 "
+        u8"ProcessKiller.config.txt，再由生成的 bat 调用 ProcessKiller.exe 持续结束匹配进程。"));
+
     connect(ui->PushBtnSelectExe, &QPushButton::clicked, this, &MainWindow::OnSelectExe);
     connect(ui->PushBtnSelectOutput, &QPushButton::clicked, this, &MainWindow::OnSelectOutput);
     connect(ui->PushBtnBuild, &QPushButton::clicked, this, &MainWindow::OnBuild);
