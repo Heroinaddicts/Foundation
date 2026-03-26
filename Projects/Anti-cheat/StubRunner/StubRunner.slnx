@@ -3,5 +3,5 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="StubRunner.vcxproj" />
+  <Project Path="StubRunner.vcxproj" Id="8cb4727f-25e7-43f0-9f52-2ebf8b6fdcff" />
 </Solution>
