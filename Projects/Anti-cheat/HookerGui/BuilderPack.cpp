@@ -1,8 +1,11 @@
 #include "BuilderPack.h"
 #include "PackFormat.h"
 
+#include <windows.h>
+
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <vector>
 
 static bool ReadAllBytes(const std::wstring& filePath, std::vector<char>& outData) {
@@ -29,6 +32,170 @@ static bool ReadAllBytes(const std::wstring& filePath, std::vector<char>& outDat
     file.read(outData.data(), static_cast<std::streamsize>(fileSize));
 
     return file.good() || file.eof();
+}
+
+namespace {
+struct ResourceName {
+    bool _IsInteger = false;
+    WORD _IntegerId = 0;
+    std::wstring _StringName;
+
+    static ResourceName FromRaw(LPCWSTR rawName)
+    {
+        ResourceName name;
+        if (IS_INTRESOURCE(rawName)) {
+            name._IsInteger = true;
+            name._IntegerId = static_cast<WORD>(reinterpret_cast<ULONG_PTR>(rawName));
+        } else if (rawName != nullptr) {
+            name._StringName = rawName;
+        }
+
+        return name;
+    }
+
+    LPCWSTR AsRaw() const
+    {
+        return _IsInteger ? MAKEINTRESOURCEW(_IntegerId) : _StringName.c_str();
+    }
+
+    LPWSTR AsMutableRaw() const
+    {
+        return const_cast<LPWSTR>(_IsInteger ? MAKEINTRESOURCEW(_IntegerId) : _StringName.c_str());
+    }
+};
+
+struct ResourceEntry {
+    ResourceName _Name;
+    WORD _LanguageId = 0;
+};
+
+struct EnumLanguageContext {
+    std::vector<ResourceEntry>* _Entries = nullptr;
+    ResourceName _Name;
+};
+
+static BOOL CALLBACK EnumResourceLanguagesCallback(
+    HMODULE,
+    LPCWSTR,
+    LPCWSTR,
+    WORD languageId,
+    LONG_PTR lParam)
+{
+    auto* context = reinterpret_cast<EnumLanguageContext*>(lParam);
+    context->_Entries->push_back(ResourceEntry{ context->_Name, languageId });
+    return TRUE;
+}
+
+struct EnumNameContext {
+    HMODULE _Module = nullptr;
+    LPCWSTR _Type = nullptr;
+    std::vector<ResourceEntry>* _Entries = nullptr;
+};
+
+static BOOL CALLBACK EnumResourceNamesCallback(
+    HMODULE,
+    LPCWSTR,
+    LPWSTR name,
+    LONG_PTR lParam)
+{
+    auto* context = reinterpret_cast<EnumNameContext*>(lParam);
+    EnumLanguageContext languageContext;
+    languageContext._Entries = context->_Entries;
+    languageContext._Name = ResourceName::FromRaw(name);
+
+    if (!EnumResourceLanguagesW(
+            context->_Module,
+            context->_Type,
+            languageContext._Name.AsRaw(),
+            EnumResourceLanguagesCallback,
+            reinterpret_cast<LONG_PTR>(&languageContext))) {
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+static bool EnumerateResourceEntries(
+    HMODULE module,
+    LPCWSTR type,
+    std::vector<ResourceEntry>& outEntries)
+{
+    outEntries.clear();
+
+    EnumNameContext nameContext;
+    nameContext._Module = module;
+    nameContext._Type = type;
+    nameContext._Entries = &outEntries;
+
+    return EnumResourceNamesW(module, type, EnumResourceNamesCallback, reinterpret_cast<LONG_PTR>(&nameContext)) ==
+           TRUE;
+}
+
+static bool CopyResourceType(HMODULE sourceModule, HANDLE updateHandle, LPCWSTR type)
+{
+    std::vector<ResourceEntry> entries;
+    if (!EnumerateResourceEntries(sourceModule, type, entries)) {
+        const DWORD error = GetLastError();
+        return error == ERROR_RESOURCE_TYPE_NOT_FOUND;
+    }
+
+    for (const ResourceEntry& entry : entries) {
+        HRSRC resourceHandle =
+            FindResourceExW(sourceModule, type, entry._Name.AsRaw(), entry._LanguageId);
+        if (resourceHandle == nullptr) {
+            return false;
+        }
+
+        HGLOBAL loadedResource = LoadResource(sourceModule, resourceHandle);
+        if (loadedResource == nullptr) {
+            return false;
+        }
+
+        DWORD resourceSize = SizeofResource(sourceModule, resourceHandle);
+        LPVOID resourceData = LockResource(loadedResource);
+        if (resourceData == nullptr || resourceSize == 0) {
+            return false;
+        }
+
+        if (!UpdateResourceW(
+                updateHandle,
+                const_cast<LPWSTR>(type),
+                entry._Name.AsMutableRaw(),
+                entry._LanguageId,
+                resourceData,
+                resourceSize)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static bool CopyIconResources(const std::wstring& sourceExePath, const std::wstring& outputExePath)
+{
+    HMODULE sourceModule = LoadLibraryExW(
+        sourceExePath.c_str(),
+        nullptr,
+        LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (sourceModule == nullptr) {
+        return false;
+    }
+
+    HANDLE updateHandle = BeginUpdateResourceW(outputExePath.c_str(), FALSE);
+    if (updateHandle == nullptr) {
+        FreeLibrary(sourceModule);
+        return false;
+    }
+
+    bool ok = CopyResourceType(sourceModule, updateHandle, RT_ICON);
+    if (ok) {
+        ok = CopyResourceType(sourceModule, updateHandle, RT_GROUP_ICON);
+    }
+
+    const BOOL endOk = EndUpdateResourceW(updateHandle, ok ? FALSE : TRUE);
+    FreeLibrary(sourceModule);
+    return ok && endOk == TRUE;
+}
 }
 
 bool BuildPackedExe(
@@ -74,16 +241,32 @@ bool BuildPackedExe(
         std::filesystem::create_directories(outputDir, ec);
     }
 
-    std::ofstream outFile(outputExePath, std::ios::binary | std::ios::trunc);
-    if (!outFile.is_open()) {
-        return false;
-    }
+    {
+        std::ofstream outFile(outputExePath, std::ios::binary | std::ios::trunc);
+        if (!outFile.is_open()) {
+            return false;
+        }
 
-    if (!stubData.empty()) {
-        outFile.write(stubData.data(), static_cast<std::streamsize>(stubData.size()));
+        if (!stubData.empty()) {
+            outFile.write(stubData.data(), static_cast<std::streamsize>(stubData.size()));
+            if (!outFile.good()) {
+                return false;
+            }
+        }
+
+        outFile.flush();
         if (!outFile.good()) {
             return false;
         }
+    }
+
+    if (!CopyIconResources(targetExePath, outputExePath)) {
+        return false;
+    }
+
+    std::ofstream outFile(outputExePath, std::ios::binary | std::ios::app);
+    if (!outFile.is_open()) {
+        return false;
     }
 
     if (!configTextUtf8.empty()) {

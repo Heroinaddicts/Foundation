@@ -1,0 +1,53 @@
+{
+    "prizes": {
+        "signature_discount": {
+            "remaining": 11,
+            "claimed": 1
+        },
+        "salmon_roll": {
+            "remaining": 9,
+            "claimed": 1
+        },
+        "miso_combo": {
+            "remaining": 10,
+            "claimed": 0
+        },
+        "shrimp_tempura": {
+            "remaining": 8,
+            "claimed": 0
+        },
+        "dessert_offer": {
+            "remaining": 6,
+            "claimed": 0
+        },
+        "fidelity_points": {
+            "remaining": 20,
+            "claimed": 0
+        },
+        "thank_you": {
+            "remaining": null,
+            "claimed": 0
+        }
+    },
+    "spins": [
+        {
+            "playerId": "player-tt185g24mn8afvy1",
+            "prizeId": "salmon_roll",
+            "label": "California saumon offert",
+            "code": "SF-0327-4RGK84",
+            "date": "2026-03-27",
+            "createdAt": "2026-03-27T02:55:24+00:00",
+            "ip": "127.0.0.1"
+        },
+        {
+            "playerId": "player-ig4p3ao1mn8bf7s2",
+            "prizeId": "signature_discount",
+            "label": "Plateau signature -20%",
+            "code": "SF-0327-XZ5CN9",
+            "date": "2026-03-27",
+            "createdAt": "2026-03-27T03:01:55+00:00",
+            "ip": "172.16.0.33"
+        }
+    ],
+    "last_reset_at": "2026-03-27T02:54:23+00:00"
+}

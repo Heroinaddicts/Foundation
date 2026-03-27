@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 
 #include <fcntl.h>
@@ -13,6 +14,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#pragma comment(lib, "Shell32.lib")
 
 namespace {
     struct Config {
@@ -375,21 +378,38 @@ namespace {
 
         std::wcout << L"\n";
     }
+    static int RunProcessKiller(int argc, wchar_t* argv[])
+    {
+        PrepareConsole();
+
+        Config config;
+        if (!ParseArguments(argc, argv, config)) {
+            return 1;
+        }
+
+        PrintStartupBanner(config);
+
+        while (true) {
+            KillMatchingProcesses(config);
+            Sleep(config._IntervalMs);
+        }
+    }
 }
 
 int wmain(int argc, wchar_t* argv[])
 {
-    PrepareConsole();
+    return RunProcessKiller(argc, argv);
+}
 
-    Config config;
-    if (!ParseArguments(argc, argv, config)) {
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
+{
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv == nullptr || argc <= 0) {
         return 1;
     }
 
-    PrintStartupBanner(config);
-
-    while (true) {
-        KillMatchingProcesses(config);
-        Sleep(config._IntervalMs);
-    }
+    const int result = RunProcessKiller(argc, argv);
+    LocalFree(argv);
+    return result;
 }

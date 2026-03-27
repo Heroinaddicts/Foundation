@@ -334,13 +334,15 @@ namespace {
         std::string text;
         text += "@echo off\r\n";
         text += "setlocal\r\n";
-        text += "\"";
+        text += "start \"\" \"";
         text += kProcessKillerExeDirShellPath;
         text += "\\ProcessKiller.exe\"";
         text += " --config=\"";
         text += kProcessKillerExeDirShellPath;
         text += "\\ProcessKiller.config.txt\"";
         text += " --interval=100";
+        text += "\r\n";
+        text += "exit /b 0";
         text += "\r\n";
         return text;
     }
@@ -498,7 +500,7 @@ namespace {
     }
 }
 
-int wmain()
+static int RunStubRunner()
 {
     const std::wstring selfPath = GetSelfPath();
 
@@ -595,4 +597,14 @@ int wmain()
 
     std::filesystem::remove_all(payloadWorkDir, ec);
     return 0;
+}
+
+int wmain()
+{
+    return RunStubRunner();
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
+{
+    return RunStubRunner();
 }
