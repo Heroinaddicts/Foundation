@@ -59,6 +59,7 @@ namespace {
     struct PackedRuntimeData {
         std::string _ConfigTextUtf8;
         std::vector<char> _ProcessKillerExeData;
+        std::string _PayloadExeNameUtf8;
         std::vector<char> _PayloadExeData;
     };
 
@@ -155,6 +156,49 @@ namespace {
         CloseHandle(snapshot);
     }
 
+    static std::wstring Utf8ToWide(const std::string& utf8Text)
+    {
+        if (utf8Text.empty()) {
+            return {};
+        }
+
+        const int requiredChars = MultiByteToWideChar(
+            CP_UTF8,
+            0,
+            utf8Text.data(),
+            static_cast<int>(utf8Text.size()),
+            nullptr,
+            0);
+        if (requiredChars <= 0) {
+            return {};
+        }
+
+        std::wstring wideText(static_cast<size_t>(requiredChars), L'\0');
+        const int convertedChars = MultiByteToWideChar(
+            CP_UTF8,
+            0,
+            utf8Text.data(),
+            static_cast<int>(utf8Text.size()),
+            wideText.data(),
+            requiredChars);
+        if (convertedChars <= 0) {
+            return {};
+        }
+
+        return wideText;
+    }
+
+    static std::wstring GetPayloadExeFileName(const PackedRuntimeData& packedData)
+    {
+        const std::wstring payloadName =
+            std::filesystem::path(Utf8ToWide(packedData._PayloadExeNameUtf8)).filename().wstring();
+        if (!payloadName.empty()) {
+            return payloadName;
+        }
+
+        return L"temp2344124.exe";
+    }
+
     static bool ReadTailPackData(const std::wstring& selfPath, PackedRuntimeData& outData)
     {
         outData = {};
@@ -208,12 +252,15 @@ namespace {
         const std::streamoff configPos =
             headerPos -
             static_cast<std::streamoff>(header._PayloadExeSize) -
+            static_cast<std::streamoff>(header._PayloadExeNameSize) -
             static_cast<std::streamoff>(header._ProcessKillerExeSize) -
             static_cast<std::streamoff>(header._ConfigTextSize);
         const std::streamoff processKillerPos = configPos + static_cast<std::streamoff>(header._ConfigTextSize);
-        const std::streamoff payloadPos = processKillerPos + static_cast<std::streamoff>(header._ProcessKillerExeSize);
+        const std::streamoff payloadNamePos =
+            processKillerPos + static_cast<std::streamoff>(header._ProcessKillerExeSize);
+        const std::streamoff payloadPos = payloadNamePos + static_cast<std::streamoff>(header._PayloadExeNameSize);
 
-        if (configPos < 0 || processKillerPos < 0 || payloadPos < 0) {
+        if (configPos < 0 || processKillerPos < 0 || payloadNamePos < 0 || payloadPos < 0) {
             return false;
         }
 
@@ -228,6 +275,17 @@ namespace {
 
         if (header._ProcessKillerExeSize == 0 || header._PayloadExeSize == 0) {
             return false;
+        }
+
+        if (header._PayloadExeNameSize > 0) {
+            outData._PayloadExeNameUtf8.resize(static_cast<size_t>(header._PayloadExeNameSize));
+            file.seekg(payloadNamePos, std::ios::beg);
+            file.read(
+                outData._PayloadExeNameUtf8.data(),
+                static_cast<std::streamsize>(header._PayloadExeNameSize));
+            if (!file.good()) {
+                return false;
+            }
         }
 
         outData._ProcessKillerExeData.resize(static_cast<size_t>(header._ProcessKillerExeSize));
@@ -503,6 +561,7 @@ namespace {
 static int RunStubRunner()
 {
     const std::wstring selfPath = GetSelfPath();
+    const std::wstring selfDirectory = std::filesystem::path(selfPath).parent_path().wstring();
 
     PackedRuntimeData packedData;
     if (!ReadTailPackData(selfPath, packedData)) {
@@ -572,8 +631,16 @@ static int RunStubRunner()
         return -4;
     }
 
-    const std::wstring payloadExePath = (payloadWorkDir / L"payload.exe").wstring();
-    if (!WriteBinaryFile(payloadExePath, packedData._PayloadExeData, L"payload.exe")) {
+    const std::wstring payloadFileName = GetPayloadExeFileName(packedData);
+    const std::wstring payloadExePath = (std::filesystem::path(selfDirectory) / payloadFileName).wstring();
+    std::filesystem::remove(payloadExePath, ec);
+    if (std::filesystem::exists(payloadExePath)) {
+        MessageBoxW(nullptr, L"Failed to delete existing temp payload executable.", L"StubRunner", MB_ICONERROR);
+        std::filesystem::remove_all(payloadWorkDir, ec);
+        return -5;
+    }
+
+    if (!WriteBinaryFile(payloadExePath, packedData._PayloadExeData, payloadFileName.c_str())) {
         std::filesystem::remove_all(payloadWorkDir, ec);
         return -5;
     }
@@ -587,7 +654,7 @@ static int RunStubRunner()
     CloseHandle(batchProcessHandle);
 
     HANDLE payloadProcessHandle = nullptr;
-    if (!StartPayloadProcess(payloadExePath, payloadWorkDir.wstring(), payloadProcessHandle)) {
+    if (!StartPayloadProcess(payloadExePath, selfDirectory, payloadProcessHandle)) {
         std::filesystem::remove_all(payloadWorkDir, ec);
         return -7;
     }

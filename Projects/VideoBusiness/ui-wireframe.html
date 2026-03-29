@@ -1,0 +1,1131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VideoBusiness UI 草图</title>
+  <style>
+    :root {
+      --bg: #f4efe7;
+      --ink: #20242b;
+      --muted: #66707d;
+      --line: #b7aa96;
+      --panel: #fffaf2;
+      --panel-2: #efe7da;
+      --accent: #b5512d;
+      --accent-soft: rgba(181, 81, 45, 0.12);
+      --teal: #284f56;
+      --shadow: 0 18px 40px rgba(37, 28, 15, 0.12);
+      --radius: 24px;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      background:
+        radial-gradient(circle at top left, rgba(181, 81, 45, 0.08), transparent 28%),
+        linear-gradient(180deg, #f9f4ec 0%, #efe5d5 100%);
+      color: var(--ink);
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+
+    body {
+      min-height: 100vh;
+      padding: 40px 28px 56px;
+    }
+
+    .page {
+      max-width: 1540px;
+      margin: 0 auto;
+    }
+
+    .hero {
+      display: grid;
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 24px;
+      align-items: stretch;
+      margin-bottom: 28px;
+    }
+
+    .hero-card,
+    .summary,
+    .screen,
+    .note-card {
+      background: rgba(255, 250, 242, 0.9);
+      border: 1px solid rgba(183, 170, 150, 0.8);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(8px);
+    }
+
+    .hero-card {
+      padding: 30px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero-card::after {
+      content: "";
+      position: absolute;
+      width: 260px;
+      height: 260px;
+      right: -80px;
+      top: -80px;
+      border-radius: 50%;
+      background: rgba(40, 79, 86, 0.08);
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 18px 0 14px;
+      font-size: 42px;
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+    }
+
+    .hero p {
+      margin: 0;
+      max-width: 780px;
+      color: var(--muted);
+      font-size: 16px;
+      line-height: 1.8;
+    }
+
+    .summary {
+      padding: 24px;
+      display: grid;
+      gap: 14px;
+      align-content: start;
+    }
+
+    .summary h2 {
+      margin: 0;
+      font-size: 20px;
+    }
+
+    .pill-row,
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .pill,
+    .legend span {
+      padding: 9px 12px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      color: #40392f;
+      font-size: 13px;
+      border: 1px solid rgba(183, 170, 150, 0.85);
+    }
+
+    .legend .hot {
+      background: rgba(181, 81, 45, 0.12);
+      color: var(--accent);
+    }
+
+    .legend .info {
+      background: rgba(40, 79, 86, 0.12);
+      color: var(--teal);
+    }
+
+    .board {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+    }
+
+    .screen {
+      padding: 18px;
+    }
+
+    .screen-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+
+    .screen-title {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 700;
+    }
+
+    .screen-index {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: inline-grid;
+      place-items: center;
+      background: var(--teal);
+      color: #fff;
+      font-size: 14px;
+    }
+
+    .screen-subtitle {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .device {
+      position: relative;
+      min-height: 560px;
+      border-radius: 28px;
+      background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(245, 236, 223, 0.95)),
+        repeating-linear-gradient(
+          0deg,
+          transparent 0,
+          transparent 26px,
+          rgba(32, 36, 43, 0.04) 26px,
+          rgba(32, 36, 43, 0.04) 27px
+        ),
+        repeating-linear-gradient(
+          90deg,
+          transparent 0,
+          transparent 26px,
+          rgba(32, 36, 43, 0.04) 26px,
+          rgba(32, 36, 43, 0.04) 27px
+        );
+      border: 1px solid rgba(94, 83, 68, 0.15);
+      overflow: hidden;
+    }
+
+    .device::before {
+      content: "";
+      position: absolute;
+      inset: 12px;
+      border-radius: 22px;
+      border: 1px dashed rgba(102, 112, 125, 0.35);
+      pointer-events: none;
+    }
+
+    .annotation {
+      position: absolute;
+      padding: 9px 12px;
+      border-radius: 14px;
+      font-size: 12px;
+      line-height: 1.5;
+      max-width: 180px;
+      background: rgba(255, 250, 242, 0.95);
+      border: 1px solid rgba(183, 170, 150, 0.95);
+      color: #40392f;
+      box-shadow: 0 10px 24px rgba(37, 28, 15, 0.1);
+    }
+
+    .annotation strong {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--accent);
+    }
+
+    .home-layout {
+      padding: 26px 28px 22px;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      gap: 18px;
+      height: 100%;
+    }
+
+    .topbar,
+    .sub-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-mark {
+      width: 46px;
+      height: 46px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, var(--teal), #6e8e90);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+    }
+
+    .brand-text strong,
+    .meta strong {
+      display: block;
+      font-size: 15px;
+    }
+
+    .brand-text span,
+    .meta span,
+    .ghost-text {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .meta {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .meta-box {
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid rgba(183, 170, 150, 0.85);
+      min-width: 112px;
+    }
+
+    .home-main {
+      display: grid;
+      grid-template-columns: 1.3fr 0.9fr;
+      gap: 18px;
+    }
+
+    .hero-panel {
+      padding: 20px;
+      border-radius: 24px;
+      background: linear-gradient(135deg, #2b4e56, #496e73);
+      color: #fff;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero-panel::after {
+      content: "";
+      position: absolute;
+      inset: auto -20px -28px auto;
+      width: 200px;
+      height: 200px;
+      border-radius: 36px;
+      background: rgba(255, 255, 255, 0.08);
+      transform: rotate(16deg);
+    }
+
+    .hero-panel h3 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      line-height: 1.2;
+    }
+
+    .hero-panel p {
+      margin: 0 0 18px;
+      max-width: 360px;
+      color: rgba(255, 255, 255, 0.82);
+      font-size: 14px;
+      line-height: 1.7;
+    }
+
+    .fake-video {
+      height: 190px;
+      border-radius: 20px;
+      background:
+        linear-gradient(180deg, rgba(255,255,255,0.18), rgba(255,255,255,0.05)),
+        repeating-linear-gradient(90deg, transparent 0, transparent 18px, rgba(255,255,255,0.04) 18px, rgba(255,255,255,0.04) 19px);
+      border: 1px solid rgba(255,255,255,0.2);
+      display: grid;
+      place-items: center;
+      color: rgba(255,255,255,0.88);
+      font-size: 15px;
+      letter-spacing: 0.08em;
+    }
+
+    .quick-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .quick-card,
+    .list-card,
+    .thumb,
+    .mini-card,
+    .prop-card,
+    .tool {
+      border-radius: 18px;
+      border: 1px solid rgba(183, 170, 150, 0.9);
+      background: rgba(255, 255, 255, 0.78);
+    }
+
+    .quick-card {
+      padding: 16px;
+      min-height: 116px;
+      display: grid;
+      gap: 8px;
+      align-content: start;
+    }
+
+    .quick-card strong,
+    .list-card strong,
+    .mini-card strong,
+    .prop-card strong {
+      font-size: 15px;
+    }
+
+    .home-bottom {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 14px;
+      align-items: center;
+    }
+
+    .ticker {
+      padding: 12px 16px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.82);
+      border: 1px solid rgba(183, 170, 150, 0.85);
+      color: #40392f;
+      font-size: 13px;
+    }
+
+    .search-box {
+      min-width: 160px;
+      padding: 12px 16px;
+      border-radius: 16px;
+      border: 1px solid rgba(183, 170, 150, 0.85);
+      background: rgba(255, 255, 255, 0.82);
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+    }
+
+    .catalog-layout {
+      padding: 24px;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      gap: 16px;
+      height: 100%;
+    }
+
+    .path {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-radius: 999px;
+      background: rgba(40, 79, 86, 0.08);
+      color: var(--teal);
+      font-size: 13px;
+      border: 1px solid rgba(40, 79, 86, 0.16);
+    }
+
+    .catalog-main {
+      display: grid;
+      grid-template-columns: 0.62fr 1fr;
+      gap: 16px;
+    }
+
+    .sidebar,
+    .content-panel,
+    .canvas,
+    .panel-right {
+      border-radius: 22px;
+      border: 1px solid rgba(183, 170, 150, 0.88);
+      background: rgba(255, 255, 255, 0.72);
+      padding: 18px;
+    }
+
+    .folder-list,
+    .content-grid,
+    .thumb-row,
+    .tool-row,
+    .prop-list {
+      display: grid;
+      gap: 12px;
+    }
+
+    .list-card {
+      padding: 14px;
+      display: grid;
+      gap: 6px;
+    }
+
+    .list-card.active {
+      background: rgba(181, 81, 45, 0.1);
+      border-color: rgba(181, 81, 45, 0.55);
+    }
+
+    .content-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .content-card {
+      padding: 16px;
+      border-radius: 20px;
+      min-height: 148px;
+      border: 1px solid rgba(183, 170, 150, 0.88);
+      background:
+        linear-gradient(180deg, rgba(255,255,255,0.9), rgba(239,231,218,0.7));
+      display: grid;
+      gap: 10px;
+      align-content: start;
+    }
+
+    .tag-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .tag {
+      font-size: 11px;
+      color: var(--accent);
+      border-radius: 999px;
+      padding: 6px 10px;
+      background: rgba(181, 81, 45, 0.1);
+      border: 1px solid rgba(181, 81, 45, 0.24);
+    }
+
+    .pager {
+      display: flex;
+      gap: 12px;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .pager-box {
+      padding: 10px 14px;
+      border-radius: 14px;
+      border: 1px solid rgba(183, 170, 150, 0.85);
+      background: rgba(255, 255, 255, 0.78);
+      font-size: 13px;
+      color: #40392f;
+    }
+
+    .viewer-layout {
+      padding: 24px;
+      display: grid;
+      grid-template-rows: auto auto 1fr auto;
+      gap: 14px;
+      height: 100%;
+    }
+
+    .chip-group {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .chip {
+      padding: 9px 13px;
+      border-radius: 999px;
+      font-size: 12px;
+      border: 1px solid rgba(183, 170, 150, 0.85);
+      background: rgba(255, 255, 255, 0.8);
+    }
+
+    .chip.active {
+      background: rgba(40, 79, 86, 0.12);
+      border-color: rgba(40, 79, 86, 0.28);
+      color: var(--teal);
+      font-weight: 700;
+    }
+
+    .viewer-main {
+      display: grid;
+      grid-template-columns: 1.2fr 0.7fr;
+      gap: 16px;
+    }
+
+    .document-view {
+      border-radius: 24px;
+      border: 1px solid rgba(183, 170, 150, 0.85);
+      background: linear-gradient(180deg, #fefdfb, #f0e7db);
+      padding: 18px;
+      display: grid;
+      grid-template-rows: auto 1fr;
+      gap: 14px;
+    }
+
+    .doc-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .doc-page {
+      border-radius: 18px;
+      background:
+        linear-gradient(180deg, rgba(255,255,255,0.96), rgba(247,241,232,0.92));
+      border: 1px solid rgba(183, 170, 150, 0.7);
+      padding: 22px;
+      display: grid;
+      gap: 14px;
+      align-content: start;
+    }
+
+    .paragraph {
+      height: 10px;
+      border-radius: 999px;
+      background: rgba(32, 36, 43, 0.12);
+    }
+
+    .paragraph.short {
+      width: 58%;
+    }
+
+    .paragraph.medium {
+      width: 78%;
+    }
+
+    .thumb {
+      min-height: 88px;
+      padding: 12px;
+      display: grid;
+      place-items: center;
+      color: var(--muted);
+      font-size: 12px;
+      background:
+        linear-gradient(135deg, rgba(181,81,45,0.08), rgba(40,79,86,0.08));
+    }
+
+    .studio-layout {
+      padding: 24px;
+      display: grid;
+      grid-template-columns: 240px 1fr 260px;
+      gap: 16px;
+      height: 100%;
+    }
+
+    .tool {
+      padding: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      color: #40392f;
+    }
+
+    .tool.active {
+      background: rgba(40, 79, 86, 0.1);
+      border-color: rgba(40, 79, 86, 0.28);
+      color: var(--teal);
+      font-weight: 700;
+    }
+
+    .canvas {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      gap: 14px;
+      background:
+        linear-gradient(180deg, rgba(255,255,255,0.75), rgba(244,236,224,0.86)),
+        repeating-linear-gradient(0deg, transparent 0, transparent 18px, rgba(32,36,43,0.04) 18px, rgba(32,36,43,0.04) 19px),
+        repeating-linear-gradient(90deg, transparent 0, transparent 18px, rgba(32,36,43,0.04) 18px, rgba(32,36,43,0.04) 19px);
+    }
+
+    .canvas-frame {
+      min-height: 392px;
+      border-radius: 20px;
+      border: 1px dashed rgba(102, 112, 125, 0.42);
+      position: relative;
+      overflow: hidden;
+      background: rgba(255, 255, 255, 0.5);
+    }
+
+    .drag-item {
+      position: absolute;
+      border-radius: 18px;
+      border: 1px solid rgba(183, 170, 150, 0.9);
+      background: rgba(255, 255, 255, 0.88);
+      box-shadow: 0 10px 18px rgba(37, 28, 15, 0.08);
+      padding: 12px 14px;
+      font-size: 12px;
+      color: #40392f;
+    }
+
+    .drag-item.selected {
+      border: 2px dashed var(--accent);
+      background: rgba(181, 81, 45, 0.1);
+    }
+
+    .drag-item .handle {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      right: -6px;
+      bottom: -6px;
+    }
+
+    .prop-card {
+      padding: 14px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .prop-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .prop-box {
+      padding: 10px;
+      border-radius: 12px;
+      background: rgba(239, 231, 218, 0.7);
+      border: 1px solid rgba(183, 170, 150, 0.72);
+      font-size: 12px;
+      color: #40392f;
+    }
+
+    .footer-notes {
+      margin-top: 24px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .note-card {
+      padding: 20px;
+    }
+
+    .note-card h3 {
+      margin: 0 0 10px;
+      font-size: 17px;
+    }
+
+    .note-card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.8;
+    }
+
+    @media (max-width: 1280px) {
+      .hero,
+      .board,
+      .footer-notes {
+        grid-template-columns: 1fr;
+      }
+
+      .studio-layout,
+      .catalog-main,
+      .viewer-main,
+      .home-main {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <section class="hero">
+      <div class="hero-card">
+        <div class="eyebrow">Wireframe Proposal</div>
+        <h1>视频业务查询系统<br />客户沟通版 UI 草图</h1>
+        <p>
+          基于旧版《多点查询软件》操作手册抽象出的新界面方向。重点展示首页导航、多级目录、内容查看、
+          后台编排 4 个核心场景，帮助客户快速理解“能展示什么”和“后续如何维护内容”。
+        </p>
+      </div>
+      <aside class="summary">
+        <h2>本稿覆盖的功能面</h2>
+        <div class="pill-row">
+          <span class="pill">首页按钮导航</span>
+          <span class="pill">视频/图片/文档混排</span>
+          <span class="pill">无限层级目录</span>
+          <span class="pill">分页与搜索</span>
+          <span class="pill">内容详情查看</span>
+          <span class="pill">后台拖拽编排</span>
+        </div>
+        <div class="legend">
+          <span class="hot">橙色标注：客户能直观看到的价值点</span>
+          <span class="info">蓝绿色块：系统可配置能力</span>
+        </div>
+      </aside>
+    </section>
+
+    <section class="board">
+      <article class="screen">
+        <div class="screen-header">
+          <div class="screen-title">
+            <span class="screen-index">01</span>
+            <div>
+              首页导航
+              <div class="screen-subtitle">适合大厅屏、触摸屏、自助查询入口</div>
+            </div>
+          </div>
+          <div class="screen-subtitle">突出品牌信息 + 快速入口 + 通知</div>
+        </div>
+        <div class="device">
+          <div class="home-layout">
+            <div class="topbar">
+              <div class="brand">
+                <div class="brand-mark">VB</div>
+                <div class="brand-text">
+                  <strong>视频业务展示中心</strong>
+                  <span>品牌介绍 / 服务导览 / 内容查询</span>
+                </div>
+              </div>
+              <div class="meta">
+                <div class="meta-box">
+                  <strong>10:30</strong>
+                  <span>2026.03.28</span>
+                </div>
+                <div class="meta-box">
+                  <strong>大厅 1 号屏</strong>
+                  <span>自动返回首页 60s</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="home-main">
+              <div class="hero-panel">
+                <h3>主视觉视频区</h3>
+                <p>用于播放品牌视频、活动内容或焦点业务。支持单视频循环，也支持多素材轮播。</p>
+                <div class="fake-video">HERO VIDEO / BANNER AREA</div>
+              </div>
+              <div class="quick-grid">
+                <div class="quick-card">
+                  <strong>业务介绍</strong>
+                  <span class="ghost-text">进入图文或视频说明页</span>
+                </div>
+                <div class="quick-card">
+                  <strong>案例中心</strong>
+                  <span class="ghost-text">多级目录，支持继续下钻</span>
+                </div>
+                <div class="quick-card">
+                  <strong>资料下载</strong>
+                  <span class="ghost-text">PDF / Excel / Word / PPT</span>
+                </div>
+                <div class="quick-card">
+                  <strong>图片展厅</strong>
+                  <span class="ghost-text">列表、轮播、翻书、图片墙</span>
+                </div>
+                <div class="quick-card">
+                  <strong>视频合集</strong>
+                  <span class="ghost-text">单视频或列表模式</span>
+                </div>
+                <div class="quick-card">
+                  <strong>联系我们</strong>
+                  <span class="ghost-text">网页、表单、地图或二维码</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="home-bottom">
+              <div class="ticker">公告条：欢迎来到视频业务展示中心，最新活动内容与企业宣传资料可在右侧模块快速查看。</div>
+              <div class="search-box">搜索按钮 / 热门关键词</div>
+            </div>
+          </div>
+
+          <div class="annotation" style="right: 18px; top: 96px;">
+            <strong>首页定位</strong>
+            一眼说明“这是做什么的”，右侧入口直接导向核心业务分类。
+          </div>
+          <div class="annotation" style="left: 22px; bottom: 28px;">
+            <strong>可扩展</strong>
+            公告、时间、搜索、轮播区都可以按客户实际需要开关。
+          </div>
+        </div>
+      </article>
+
+      <article class="screen">
+        <div class="screen-header">
+          <div class="screen-title">
+            <span class="screen-index">02</span>
+            <div>
+              二级导航 / 列表页
+              <div class="screen-subtitle">体现“无限层级目录 + 列表分页”能力</div>
+            </div>
+          </div>
+          <div class="screen-subtitle">适合业务分类、案例列表、资料目录</div>
+        </div>
+        <div class="device">
+          <div class="catalog-layout">
+            <div class="sub-topbar">
+              <div class="path">首页 / 业务介绍 / 解决方案 / 智慧展厅</div>
+              <div class="search-box">页内搜索</div>
+            </div>
+
+            <div class="catalog-main">
+              <aside class="sidebar">
+                <div class="folder-list">
+                  <div class="list-card active">
+                    <strong>智慧展厅</strong>
+                    <span class="ghost-text">12 个子内容</span>
+                  </div>
+                  <div class="list-card">
+                    <strong>企业宣传</strong>
+                    <span class="ghost-text">8 个视频 / 3 份资料</span>
+                  </div>
+                  <div class="list-card">
+                    <strong>产品手册</strong>
+                    <span class="ghost-text">PDF 与图文说明</span>
+                  </div>
+                  <div class="list-card">
+                    <strong>项目案例</strong>
+                    <span class="ghost-text">多级分类展示</span>
+                  </div>
+                  <div class="list-card">
+                    <strong>常见问题</strong>
+                    <span class="ghost-text">支持文档列表模式</span>
+                  </div>
+                </div>
+              </aside>
+
+              <section class="content-panel">
+                <div class="content-grid">
+                  <div class="content-card">
+                    <strong>客户接待场景演示</strong>
+                    <div class="tag-row">
+                      <span class="tag">视频</span>
+                      <span class="tag">推荐</span>
+                    </div>
+                    <span class="ghost-text">适合播放企业介绍片或真实案例。</span>
+                  </div>
+                  <div class="content-card">
+                    <strong>展厅系统架构图</strong>
+                    <div class="tag-row">
+                      <span class="tag">PDF</span>
+                      <span class="tag">可放大</span>
+                    </div>
+                    <span class="ghost-text">支持查看详细说明与分页浏览。</span>
+                  </div>
+                  <div class="content-card">
+                    <strong>图片案例合集</strong>
+                    <div class="tag-row">
+                      <span class="tag">图片</span>
+                      <span class="tag">轮播</span>
+                    </div>
+                    <span class="ghost-text">支持平铺、轮播、翻书等模式。</span>
+                  </div>
+                  <div class="content-card">
+                    <strong>设备参数表</strong>
+                    <div class="tag-row">
+                      <span class="tag">Excel</span>
+                      <span class="tag">搜索</span>
+                    </div>
+                    <span class="ghost-text">支持表格查看、搜索和指定列宽。</span>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            <div class="pager">
+              <div class="pager-box">上一页</div>
+              <div class="ghost-text">第 1 / 6 页</div>
+              <div class="pager-box">下一页</div>
+            </div>
+          </div>
+
+          <div class="annotation" style="left: 22px; top: 150px;">
+            <strong>多级目录</strong>
+            左侧保留分组感，客户更容易理解系统可以一层层往下展开。
+          </div>
+          <div class="annotation" style="right: 16px; bottom: 28px;">
+            <strong>统一卡片</strong>
+            视频、PDF、Excel、图片都能用统一入口展示，维护成本更低。
+          </div>
+        </div>
+      </article>
+
+      <article class="screen">
+        <div class="screen-header">
+          <div class="screen-title">
+            <span class="screen-index">03</span>
+            <div>
+              内容详情页
+              <div class="screen-subtitle">聚焦“一个页面承载多种内容查看方式”</div>
+            </div>
+          </div>
+          <div class="screen-subtitle">适合 PDF、文档、图片、视频细看</div>
+        </div>
+        <div class="device">
+          <div class="viewer-layout">
+            <div class="sub-topbar">
+              <div class="path">首页 / 产品手册 / 设备参数 / 主控系统说明书</div>
+              <div class="chip-group">
+                <span class="chip active">文档</span>
+                <span class="chip">视频</span>
+                <span class="chip">图片</span>
+                <span class="chip">网页</span>
+              </div>
+            </div>
+
+            <div class="doc-toolbar">
+              <div>
+                <strong>主控系统说明书.pdf</strong>
+                <div class="ghost-text">支持分页、滚动、位置记忆、返回上一层</div>
+              </div>
+              <div class="chip-group">
+                <span class="chip">上一页</span>
+                <span class="chip">目录</span>
+                <span class="chip">下一页</span>
+              </div>
+            </div>
+
+            <div class="viewer-main">
+              <section class="document-view">
+                <div class="doc-toolbar">
+                  <div class="ghost-text">A4 纵向展示区域 / 可切换为视频或图片画布</div>
+                  <div class="ghost-text">01 / 18</div>
+                </div>
+                <div class="doc-page">
+                  <div class="paragraph medium"></div>
+                  <div class="paragraph"></div>
+                  <div class="paragraph"></div>
+                  <div class="paragraph short"></div>
+                  <div class="paragraph medium"></div>
+                  <div class="paragraph"></div>
+                  <div class="paragraph short"></div>
+                  <div class="paragraph"></div>
+                  <div class="paragraph medium"></div>
+                  <div class="paragraph short"></div>
+                </div>
+              </section>
+
+              <aside class="content-panel">
+                <div class="thumb-row">
+                  <div class="thumb">封面预览</div>
+                  <div class="thumb">关联图片</div>
+                  <div class="thumb">关联视频</div>
+                  <div class="thumb">推荐内容</div>
+                </div>
+              </aside>
+            </div>
+
+            <div class="ticker">底部操作区：返回首页 / 收藏内容 / 二维码分享 / 自动播放 / 自动滚动 等扩展操作可在这里安放。</div>
+          </div>
+
+          <div class="annotation" style="left: 18px; top: 104px;">
+            <strong>查看体验</strong>
+            这里是客户最关心的“展示效果”，建议后续做成大阅读区，减少干扰。
+          </div>
+          <div class="annotation" style="right: 20px; top: 240px;">
+            <strong>多媒体兼容</strong>
+            同一个壳子里切换 PDF、视频、图片，不需要重做 3 套页面。
+          </div>
+        </div>
+      </article>
+
+      <article class="screen">
+        <div class="screen-header">
+          <div class="screen-title">
+            <span class="screen-index">04</span>
+            <div>
+              后台编排页
+              <div class="screen-subtitle">把旧版“设计模式”升级成更现代的内容编排工具</div>
+            </div>
+          </div>
+          <div class="screen-subtitle">给客户说明后期运营如何调整页面</div>
+        </div>
+        <div class="device">
+          <div class="studio-layout">
+            <aside class="sidebar">
+              <div class="tool-row">
+                <div class="tool active"><span>按钮组件</span><span>+</span></div>
+                <div class="tool"><span>视频组件</span><span>+</span></div>
+                <div class="tool"><span>公告组件</span><span>+</span></div>
+                <div class="tool"><span>时间组件</span><span>+</span></div>
+                <div class="tool"><span>图片组</span><span>+</span></div>
+                <div class="tool"><span>文档区</span><span>+</span></div>
+                <div class="tool"><span>搜索框</span><span>+</span></div>
+              </div>
+            </aside>
+
+            <section class="canvas">
+              <div class="sub-topbar">
+                <div>
+                  <strong>首页画布</strong>
+                  <div class="ghost-text">拖拽布局 / 对齐 / 分页 / 全局样式应用</div>
+                </div>
+                <div class="chip-group">
+                  <span class="chip">预览</span>
+                  <span class="chip active">设计中</span>
+                  <span class="chip">发布</span>
+                </div>
+              </div>
+              <div class="canvas-frame">
+                <div class="drag-item" style="left: 18px; top: 18px; width: 190px; height: 72px;">LOGO / 标题</div>
+                <div class="drag-item" style="right: 22px; top: 20px; width: 156px; height: 64px;">时间模块</div>
+                <div class="drag-item selected" style="left: 34px; top: 112px; width: 360px; height: 214px;">视频主区域<div class="handle"></div></div>
+                <div class="drag-item" style="right: 28px; top: 118px; width: 210px; height: 98px;">功能按钮 A</div>
+                <div class="drag-item" style="right: 28px; top: 228px; width: 210px; height: 98px;">功能按钮 B</div>
+                <div class="drag-item" style="left: 34px; bottom: 28px; width: 470px; height: 68px;">公告条 / 滚动信息</div>
+              </div>
+            </section>
+
+            <aside class="panel-right">
+              <div class="prop-list">
+                <div class="prop-card">
+                  <strong>当前选中</strong>
+                  <span class="ghost-text">组件：视频主区域</span>
+                  <div class="prop-row">
+                    <div class="prop-box">X: 34</div>
+                    <div class="prop-box">Y: 112</div>
+                    <div class="prop-box">宽: 360</div>
+                    <div class="prop-box">高: 214</div>
+                  </div>
+                </div>
+                <div class="prop-card">
+                  <strong>行为设置</strong>
+                  <div class="prop-box">循环播放：开</div>
+                  <div class="prop-box">自动返回：首页</div>
+                  <div class="prop-box">展示模式：轮播</div>
+                </div>
+                <div class="prop-card">
+                  <strong>快捷操作</strong>
+                  <div class="prop-box">应用到所有页面</div>
+                  <div class="prop-box">自动对齐</div>
+                  <div class="prop-box">复制样式</div>
+                </div>
+              </div>
+            </aside>
+          </div>
+
+          <div class="annotation" style="left: 18px; bottom: 28px;">
+            <strong>维护方式</strong>
+            给客户解释“后续不是开发改代码，而是运营人员拖拽编排和替换素材”。
+          </div>
+          <div class="annotation" style="right: 18px; top: 106px;">
+            <strong>保留旧能力</strong>
+            对应旧系统的设计模式、精确坐标、分页、全局应用这些核心能力。
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <section class="footer-notes">
+      <div class="note-card">
+        <h3>适合和客户确认的点</h3>
+        <p>先确认首页是偏“品牌展示”还是偏“业务检索”。这会影响首屏是否突出视频、搜索，还是突出分类入口。</p>
+      </div>
+      <div class="note-card">
+        <h3>建议作为 MVP 的范围</h3>
+        <p>首页导航、多级目录、文档/视频/图片详情查看、后台编排 4 块先做出来，已经能覆盖旧系统的大部分核心场景。</p>
+      </div>
+      <div class="note-card">
+        <h3>后续可增强的能力</h3>
+        <p>数据统计、远程发布、权限管理、模板市场、二维码分享、设备联动，这些可以放到第二阶段再补充。</p>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

@@ -8,6 +8,69 @@
 #include <string>
 #include <vector>
 
+static std::string WideToUtf8(const std::wstring& text)
+{
+    if (text.empty()) {
+        return {};
+    }
+
+    const int requiredSize = WideCharToMultiByte(
+        CP_UTF8,
+        0,
+        text.data(),
+        static_cast<int>(text.size()),
+        nullptr,
+        0,
+        nullptr,
+        nullptr);
+    if (requiredSize <= 0) {
+        return {};
+    }
+
+    std::string utf8(static_cast<size_t>(requiredSize), '\0');
+    const int written = WideCharToMultiByte(
+        CP_UTF8,
+        0,
+        text.data(),
+        static_cast<int>(text.size()),
+        utf8.data(),
+        requiredSize,
+        nullptr,
+        nullptr);
+    if (written <= 0) {
+        return {};
+    }
+
+    return utf8;
+}
+
+static std::wstring BuildPayloadRuntimeFileName(const std::wstring& targetExePath)
+{
+    const std::filesystem::path targetPath(targetExePath);
+    const std::wstring stem = targetPath.stem().wstring();
+    if (stem.empty()) {
+        return {};
+    }
+
+    std::wstring extension = targetPath.extension().wstring();
+    if (extension.empty()) {
+        extension = L".exe";
+    }
+
+    SYSTEMTIME localTime = {};
+    GetLocalTime(&localTime);
+
+    wchar_t dateSuffix[32] = {};
+    swprintf_s(
+        dateSuffix,
+        L"_%04u_%02u_%02u",
+        static_cast<unsigned>(localTime.wYear),
+        static_cast<unsigned>(localTime.wMonth),
+        static_cast<unsigned>(localTime.wDay));
+
+    return stem + dateSuffix + extension;
+}
+
 static bool ReadAllBytes(const std::wstring& filePath, std::vector<char>& outData) {
     outData.clear();
 
@@ -233,6 +296,12 @@ bool BuildPackedExe(
         return false;
     }
 
+    const std::string payloadExeNameUtf8 =
+        WideToUtf8(BuildPayloadRuntimeFileName(targetExePath));
+    if (payloadExeNameUtf8.empty()) {
+        return false;
+    }
+
     std::error_code ec;
     const std::filesystem::path outputFilePath(outputExePath);
     const std::filesystem::path outputDir = outputFilePath.parent_path();
@@ -283,6 +352,11 @@ bool BuildPackedExe(
         }
     }
 
+    outFile.write(payloadExeNameUtf8.data(), static_cast<std::streamsize>(payloadExeNameUtf8.size()));
+    if (!outFile.good()) {
+        return false;
+    }
+
     if (!targetExeData.empty()) {
         outFile.write(targetExeData.data(), static_cast<std::streamsize>(targetExeData.size()));
         if (!outFile.good()) {
@@ -293,6 +367,7 @@ bool BuildPackedExe(
     PackHeader header = {};
     header._ConfigTextSize = static_cast<uint64_t>(configTextUtf8.size());
     header._ProcessKillerExeSize = static_cast<uint64_t>(processKillerData.size());
+    header._PayloadExeNameSize = static_cast<uint64_t>(payloadExeNameUtf8.size());
     header._PayloadExeSize = static_cast<uint64_t>(targetExeData.size());
     header._Version = g_PackVersion;
 

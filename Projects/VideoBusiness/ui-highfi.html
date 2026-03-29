@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VideoBusiness 高保真提案图</title>
+  <style>
+    :root{--bg:#f3ecdf;--paper:rgba(255,250,242,.82);--paper2:rgba(255,255,255,.68);--ink:#1e2832;--muted:#667381;--navy:#183444;--teal:#1d6873;--gold:#bf7b2d;--goldBg:rgba(191,123,45,.12);--line:rgba(84,71,54,.14);--shadow:0 24px 70px rgba(36,29,19,.12);--r1:42px;--r2:28px;--r3:20px}
+    *{box-sizing:border-box}html,body{margin:0;padding:0}body{font-family:"Microsoft YaHei UI","PingFang SC",sans-serif;background:radial-gradient(circle at 8% 10%,rgba(191,123,45,.12),transparent 18%),radial-gradient(circle at 92% 12%,rgba(29,104,115,.12),transparent 20%),linear-gradient(180deg,#f8f2e9,#eee3d3);color:var(--ink);padding:42px 0 64px}
+    .wrap{width:1500px;margin:0 auto}.intro,.screen{position:relative;overflow:hidden;border:1px solid var(--line);box-shadow:var(--shadow)}
+    .intro{margin-bottom:30px;padding:28px 34px;border-radius:var(--r1);background:linear-gradient(135deg,rgba(255,251,245,.9),rgba(248,237,221,.78))}
+    .intro:before,.screen:before,.screen:after{content:"";position:absolute;border-radius:50%;pointer-events:none}.intro:before{width:320px;height:320px;right:-90px;top:-150px;background:rgba(29,104,115,.08)}
+    .eyebrow,.chip,.pill,.tag{display:inline-flex;align-items:center;gap:8px;padding:9px 14px;border-radius:999px;font-size:12px;border:1px solid rgba(191,123,45,.22)}
+    .eyebrow,.tag{color:var(--gold);background:var(--goldBg);font-weight:700;letter-spacing:.12em;text-transform:uppercase}
+    h1,h2,h3,strong{font-family:"Bahnschrift","Microsoft YaHei UI",sans-serif}.intro h1{margin:18px 0 10px;font-size:48px;line-height:1.06;letter-spacing:-.03em}.intro p{width:860px;margin:0;color:var(--muted);font-size:17px;line-height:1.85}
+    .screen{min-height:930px;margin-bottom:34px;padding:28px;border-radius:var(--r1);background:linear-gradient(180deg,rgba(255,251,244,.9),rgba(246,236,221,.88))}
+    .screen:before{width:360px;height:360px;right:-120px;top:-150px;background:rgba(29,104,115,.08)}.screen:after{width:320px;height:320px;left:-80px;bottom:-150px;background:rgba(191,123,45,.08)}
+    .head,.nav,.row,.toolbar,.pagebar,.canvasbar{display:flex;align-items:center;justify-content:space-between;gap:16px}.head{margin-bottom:24px;position:relative;z-index:1}.title{display:flex;align-items:center;gap:14px}
+    .num{width:48px;height:48px;display:grid;place-items:center;border-radius:16px;color:#fff;font-size:18px;font-weight:700;background:linear-gradient(135deg,var(--navy),var(--teal));box-shadow:0 14px 24px rgba(24,52,68,.22)}
+    .head h2{margin:0;font-size:34px;line-height:1.08}.head p,.sub,.muted{margin:0;color:var(--muted);font-size:14px;line-height:1.8}
+    .surface{min-height:812px;padding:24px;border-radius:34px;border:1px solid rgba(84,71,54,.1);background:linear-gradient(180deg,rgba(255,255,255,.74),rgba(247,239,228,.9));position:relative;z-index:1}
+    .surface:before{content:"";position:absolute;inset:14px;border-radius:24px;border:1px dashed rgba(102,115,129,.22);pointer-events:none}
+    .glass,.card,.meta,.asset,.prop,.tool,.block,.navItem,.docShell{border:1px solid rgba(84,71,54,.12);box-shadow:0 14px 24px rgba(34,29,19,.06)}
+    .glass,.card,.meta,.prop{background:var(--paper)}.pill{background:rgba(255,255,255,.7);color:var(--ink);border-color:rgba(84,71,54,.12)}.chip{background:rgba(255,255,255,.7);border-color:rgba(84,71,54,.12);color:var(--ink)}.chip.on{background:linear-gradient(135deg,var(--navy),var(--teal));color:#fff;border-color:transparent}
+    .brand{display:flex;align-items:center;gap:16px}.mark{width:58px;height:58px;border-radius:20px;display:grid;place-items:center;color:#fff;font-size:20px;font-weight:700;background:linear-gradient(145deg,var(--navy),var(--teal));box-shadow:0 16px 28px rgba(24,52,68,.24)}
+    .brand strong{display:block;font-size:20px}.brand span{color:var(--muted);font-size:13px}
+    .homeGrid{display:grid;grid-template-columns:1.38fr .92fr;gap:20px;margin-bottom:18px}.hero{min-height:560px;padding:28px;border-radius:var(--r2);background:linear-gradient(145deg,rgba(24,52,68,.97),rgba(31,98,109,.92));color:#fff;position:relative;overflow:hidden}
+    .hero:before{content:"";position:absolute;width:380px;height:380px;right:-120px;bottom:-90px;border-radius:44px;background:rgba(255,255,255,.08);transform:rotate(18deg)}.hero h3{margin:14px 0 12px;font-size:46px;line-height:1.04;letter-spacing:-.04em}.hero p{width:78%;margin:0 0 24px;color:rgba(255,255,255,.78);font-size:16px;line-height:1.9}
+    .video{height:308px;border-radius:26px;border:1px solid rgba(255,255,255,.14);background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,.04)),linear-gradient(135deg,rgba(139,199,187,.22),rgba(255,255,255,.04));position:relative}
+    .video:before,.thumb:before{content:"";position:absolute;border-radius:50%;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18)}.video:before{width:240px;height:240px}.video:after{content:"";position:absolute;left:50%;top:50%;transform:translate(-35%,-50%);border-left:34px solid rgba(255,255,255,.9);border-top:22px solid transparent;border-bottom:22px solid transparent}
+    .stack{display:grid;grid-template-rows:auto 1fr auto;gap:18px}.stats,.cards2,.assets,.props,.tools{display:grid;gap:14px}.stats,.cards2{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .glass,.card,.meta,.asset,.prop,.tool{padding:18px;border-radius:24px}.stat strong{display:block;font-size:24px}.card strong,.meta strong,.asset strong,.prop strong,.tool strong,.navItem strong{display:block;font-size:18px;margin-bottom:8px}
+    .strip{display:grid;grid-template-columns:1.32fr .92fr;gap:18px}.notice,.search{padding:18px 22px;border-radius:24px}.notice{display:flex;justify-content:space-between;align-items:center;gap:16px;background:var(--paper2);border:1px solid rgba(84,71,54,.12)}.search{display:flex;justify-content:space-between;align-items:center;background:rgba(24,52,68,.94);color:rgba(255,255,255,.86)}
+    .listGrid{display:grid;grid-template-columns:290px 1fr 300px;gap:20px;height:740px}.side,.center,.right{padding:22px;border-radius:30px}.side{background:linear-gradient(180deg,rgba(24,52,68,.97),rgba(31,98,109,.92));color:#fff;position:relative;overflow:hidden}.side:after{content:"";position:absolute;width:220px;height:220px;right:-40px;bottom:-70px;border-radius:46px;background:rgba(255,255,255,.08);transform:rotate(18deg)}
+    .side h3,.center h3,.right h3,.left h3,.editorCenter h3,.toolbox h3,.propsPanel h3{margin:0 0 14px;font-size:26px}.side .muted{color:rgba(255,255,255,.72)}.navList{display:grid;gap:12px}.navItem{padding:16px 18px;border-radius:20px;background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.12)}.navItem span{color:rgba(255,255,255,.7);font-size:13px}.navItem.on{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.24)}
+    .center,.left,.editorCenter,.propsPanel{background:linear-gradient(180deg,rgba(255,255,255,.72),rgba(246,237,224,.94))}.heroCard{grid-column:1/-1;min-height:220px;display:grid;grid-template-columns:1.18fr .82fr;gap:18px;padding:20px;border-radius:24px;background:linear-gradient(135deg,rgba(24,52,68,.97),rgba(31,98,109,.94));color:#fff;position:relative;overflow:hidden}
+    .heroCard:after{content:"";position:absolute;width:280px;height:280px;right:-110px;top:-40px;border-radius:44px;background:rgba(255,255,255,.08);transform:rotate(24deg)}.heroCard .muted{color:rgba(255,255,255,.76)}.preview{border-radius:20px;border:1px solid rgba(255,255,255,.14);background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,.04))}
+    .right .meta{position:relative;overflow:hidden}.right .meta:after{content:"";position:absolute;width:86px;height:86px;right:-26px;bottom:-26px;border-radius:22px;background:rgba(29,104,115,.08);transform:rotate(14deg)}.pagebar{margin-top:18px;padding:16px 18px;border-radius:22px;background:rgba(255,255,255,.62);border:1px solid rgba(84,71,54,.1)}
+    .viewer{display:grid;grid-template-columns:1.24fr .76fr;gap:20px;height:740px}.left,.right{padding:22px;border-radius:30px}.docShell{padding:18px;border-radius:28px;background:linear-gradient(180deg,rgba(255,255,255,.74),rgba(249,243,234,.94));height:612px;display:grid;grid-template-rows:auto 1fr;gap:18px}
+    .doc{padding:26px 26px 30px;border-radius:24px;background:linear-gradient(180deg,rgba(255,255,255,.98),rgba(246,239,229,.96));border:1px solid rgba(84,71,54,.1);position:relative;overflow:hidden}.doc:before{content:"";position:absolute;width:220px;height:220px;right:-80px;top:-40px;border-radius:42px;background:rgba(29,104,115,.05);transform:rotate(16deg)}
+    .line{height:12px;border-radius:999px;background:linear-gradient(90deg,rgba(30,40,50,.16),rgba(30,40,50,.06));margin-bottom:16px}.w1{width:92%}.w2{width:84%}.w3{width:76%}.w4{width:64%}.w5{width:58%}
+    .right{background:linear-gradient(180deg,rgba(24,52,68,.97),rgba(31,98,109,.92));color:#fff;position:relative;overflow:hidden}.right:after{content:"";position:absolute;width:240px;height:240px;right:-90px;bottom:-90px;border-radius:48px;background:rgba(255,255,255,.08);transform:rotate(18deg)}.right .muted{color:rgba(255,255,255,.72)}
+    .asset{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.12)}.asset span{color:rgba(255,255,255,.74)}.thumb{margin-top:12px;height:116px;border-radius:18px;border:1px solid rgba(255,255,255,.14);background:linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.04));position:relative}.thumb:before{width:78px;height:78px}
+    .editor{display:grid;grid-template-columns:280px 1fr 320px;gap:20px;height:740px}.toolbox,.editorCenter,.propsPanel{padding:22px;border-radius:30px}.toolbox{background:linear-gradient(180deg,rgba(24,52,68,.97),rgba(31,98,109,.92));color:#fff}.tool{display:flex;justify-content:space-between;align-items:center;gap:12px;background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.12);color:#fff}.tool span{color:rgba(255,255,255,.72)}.tool.on{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.24)}
+    .stage{height:620px;border-radius:28px;border:1px solid rgba(84,71,54,.12);background:linear-gradient(180deg,rgba(255,255,255,.62),rgba(242,232,219,.9)),repeating-linear-gradient(0deg,transparent 0,transparent 21px,rgba(30,40,50,.04) 21px,rgba(30,40,50,.04) 22px),repeating-linear-gradient(90deg,transparent 0,transparent 21px,rgba(30,40,50,.04) 21px,rgba(30,40,50,.04) 22px);position:relative;overflow:hidden}
+    .block{position:absolute;padding:14px 16px;border-radius:22px;background:rgba(255,255,255,.88);font-size:13px}.block.heroB{background:linear-gradient(145deg,rgba(24,52,68,.97),rgba(31,98,109,.92));color:#fff;overflow:hidden}.block.heroB:after{content:"";position:absolute;width:180px;height:180px;right:-60px;bottom:-50px;border-radius:36px;background:rgba(255,255,255,.08);transform:rotate(20deg)}.block.sel{outline:2px dashed var(--gold);outline-offset:4px}.dot{position:absolute;right:-6px;bottom:-6px;width:12px;height:12px;border-radius:50%;background:var(--gold)}
+    .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}.mini{padding:12px 14px;border-radius:16px;background:rgba(239,232,221,.84);border:1px solid rgba(84,71,54,.1);font-size:13px}
+    .noteBox{position:absolute;max-width:250px;padding:16px 18px;border-radius:22px;background:rgba(255,250,242,.94);border:1px solid rgba(191,123,45,.16);box-shadow:0 20px 34px rgba(34,27,18,.12);z-index:4}.noteBox strong{display:block;margin-bottom:8px;color:var(--gold);font-size:15px}.noteBox span{color:#5f5242;font-size:13px;line-height:1.8}
+    .home .n1{top:182px;right:62px}.home .n2{left:56px;bottom:104px}.list .n1{left:48px;top:288px}.list .n2{right:56px;bottom:116px}.detail .n1{left:48px;top:182px}.detail .n2{right:58px;top:322px}.editorScreen .n1{right:54px;top:224px}.editorScreen .n2{left:48px;bottom:104px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="intro">
+      <div class="eyebrow">High-Fidelity Proposal</div>
+      <h1>视频业务查询系统<br />高保真界面提案</h1>
+      <p>这版按客户演示用途做成更接近成品的视觉提案。整体方向聚焦品牌展示、内容检索和运营编排，让客户能更直观地感知项目上线后的观感和使用方式。</p>
+    </section>
+
+    <section class="screen home">
+      <div class="head">
+        <div class="title"><span class="num">01</span><div><h2>首页导航</h2><p>品牌首屏、核心入口、公告提醒、热点推荐</p></div></div>
+        <p class="sub">适合大厅触摸屏、自助查询大屏、企业展厅入口页</p>
+      </div>
+      <div class="surface">
+        <div class="nav">
+          <div class="brand"><div class="mark">VB</div><div><strong>视频业务展示中心</strong><span>Brand Story / Smart Search / Service Guide</span></div></div>
+          <div class="row"><span class="tag">今日焦点已更新</span><span class="pill">10:30 · 2026.03.28</span><span class="pill">大厅 1 号屏</span></div>
+        </div>
+        <div class="homeGrid">
+          <div class="hero"><span class="chip on">品牌主视觉</span><h3>让客户在 5 秒内理解<br />业务价值和展示重点</h3><p>首屏聚焦视频和强入口，适合放品牌片、业务总览或活动主题内容，形成“先看再点”的自然动线。</p><div class="video"></div></div>
+          <div class="stack">
+            <div class="stats">
+              <div class="glass stat"><span class="muted">业务分类</span><strong>24</strong><span class="muted">支持无限层级扩展</span></div>
+              <div class="glass stat"><span class="muted">内容总量</span><strong>186</strong><span class="muted">视频 / 文档 / 图片混排</span></div>
+            </div>
+            <div class="cards2">
+              <div class="card"><strong>业务介绍</strong><span>进入品牌介绍和解决方案说明。</span></div>
+              <div class="card"><strong>案例中心</strong><span>支持继续下钻到行业和项目。</span></div>
+              <div class="card"><strong>资料下载</strong><span>兼容 PDF、Word、Excel、PPT。</span></div>
+              <div class="card"><strong>图片展厅</strong><span>轮播、翻书、图片墙均可承载。</span></div>
+              <div class="card"><strong>视频合集</strong><span>单视频播放或系列列表模式。</span></div>
+              <div class="card"><strong>联系我们</strong><span>网页、二维码、地图都可接入。</span></div>
+            </div>
+            <div class="glass"><strong>推荐内容区</strong><span>这里可以展示近期主推项目、重点资料或热点案例，让首页兼顾导航与营销展示。</span></div>
+          </div>
+        </div>
+        <div class="strip">
+          <div class="notice"><div><strong>公告与活动提醒</strong><p class="muted">欢迎来到视频业务展示中心，最新宣传资料、重点项目和行业案例均已更新，可点击右侧模块进入查看。</p></div><span class="tag">自动轮播</span></div>
+          <div class="search"><div><strong>搜索入口</strong><div class="muted">关键词 / 热门标签 / 业务直达</div></div><span class="chip on">立即检索</span></div>
+        </div>
+      </div>
+      <div class="noteBox n1"><strong>首页价值</strong><span>既能承担品牌展示，也能承担内容检索入口，适合作为客户第一次接触系统时看到的核心界面。</span></div>
+      <div class="noteBox n2"><strong>配置弹性</strong><span>公告、时间、搜索、推荐位都可以按项目预算和客户习惯做开关，不会被单一布局锁死。</span></div>
+    </section>
+
+    <section class="screen list">
+      <div class="head">
+        <div class="title"><span class="num">02</span><div><h2>分类列表页</h2><p>多级目录、内容混排、分页检索、重点内容置顶</p></div></div>
+        <p class="sub">适合案例中心、资料中心、解决方案目录等内容型页面</p>
+      </div>
+      <div class="surface">
+        <div class="nav"><div class="row"><span class="pill">首页 / 业务介绍 / 解决方案 / 智慧展厅</span></div><div class="row"><span class="tag">支持页内搜索</span><span class="pill">第 1 / 6 页</span></div></div>
+        <div class="listGrid">
+          <aside class="side"><h3>内容分组</h3><p class="muted">左侧始终保留目录感，让客户理解系统支持一层层往下展开，不会在大内容量下迷失。</p><div class="navList">
+            <div class="navItem on"><strong>智慧展厅</strong><span>12 个子内容 · 当前分组</span></div>
+            <div class="navItem"><strong>企业宣传</strong><span>8 个视频 · 3 份资料</span></div>
+            <div class="navItem"><strong>产品手册</strong><span>PDF 文档与图文说明</span></div>
+            <div class="navItem"><strong>项目案例</strong><span>行业 / 地区 / 时间多级分类</span></div>
+            <div class="navItem"><strong>常见问题</strong><span>适合文档列表或问答模式</span></div>
+          </div></aside>
+          <main class="center">
+            <div class="toolbar"><div><h3>智慧展厅</h3><div class="muted">推荐内容置顶，其余内容按卡片和分页方式管理</div></div><div class="row"><span class="chip on">全部</span><span class="chip">视频</span><span class="chip">文档</span><span class="chip">图片</span></div></div>
+            <div class="cards2">
+              <div class="heroCard"><div><span class="tag">重点推荐</span><strong style="margin-top:12px">客户接待场景演示</strong><div class="muted">适合首页或列表页置顶，突出当前最想让客户先看到的内容。既可以是品牌片，也可以是重点案例。</div><div style="margin-top:18px"><span class="chip on">视频播放</span><span class="chip">案例解读</span></div></div><div class="preview"></div></div>
+              <div class="card"><strong>展厅系统架构图</strong><span>PDF 文档支持放大查看、分页浏览和目录定位。</span></div>
+              <div class="card"><strong>设备参数表</strong><span>Excel 内容可保留搜索、固定列宽和大屏可读性优化。</span></div>
+              <div class="card"><strong>图片案例合集</strong><span>支持图片平铺、轮播、翻书、图片墙等浏览模式。</span></div>
+              <div class="card"><strong>多媒体联动演示</strong><span>同页模式下可切换视频、文档和图片，无需反复跳页。</span></div>
+            </div>
+            <div class="pagebar"><span class="pill">上一页</span><span class="muted">当前共 28 条内容，分页加载保证大屏查询流畅度</span><span class="tag">下一页</span></div>
+          </main>
+          <aside class="right"><h3>信息面板</h3><div class="assets">
+            <div class="meta"><strong>统一内容卡片</strong><span>视频、PDF、Excel、图片可共用一套列表入口，用户理解成本更低。</span></div>
+            <div class="meta"><strong>快速过滤</strong><span>上方标签可切换类型，适合把大量内容拆成更好找的结构。</span></div>
+            <div class="meta"><strong>大内容量可控</strong><span>目录 + 标签 + 分页三层配合后，内容规模扩大也不会导致交互混乱。</span></div>
+          </div></aside>
+        </div>
+      </div>
+      <div class="noteBox n1"><strong>多级目录</strong><span>这部分直接对应旧系统“无限层级目录”的核心能力，但视觉更现代，也更容易跟客户讲清内容组织方式。</span></div>
+      <div class="noteBox n2"><strong>内容统一承载</strong><span>不同媒体类型用一套卡片承载，后续既方便维护，也利于形成统一品牌形象。</span></div>
+    </section>
+
+    <section class="screen detail">
+      <div class="head">
+        <div class="title"><span class="num">03</span><div><h2>内容详情页</h2><p>文档阅读、视频观看、图片浏览、关联内容推荐</p></div></div>
+        <p class="sub">适合技术资料、项目方案书、宣传视频和重点案例详看</p>
+      </div>
+      <div class="surface">
+        <div class="nav"><div class="row"><span class="pill">首页 / 产品手册 / 设备参数 / 主控系统说明书</span></div><div class="row"><span class="chip on">文档</span><span class="chip">视频</span><span class="chip">图片</span><span class="chip">网页</span></div></div>
+        <div class="viewer">
+          <div class="left">
+            <div class="toolbar"><div><h3>主控系统说明书.pdf</h3><div class="muted">支持分页、自动滚动、返回上一层、位置记忆和目录跳转</div></div><div class="row"><span class="pill">上一页</span><span class="tag">目录</span><span class="pill">下一页</span></div></div>
+            <div class="docShell">
+              <div class="pagebar" style="margin:0"><span class="muted">A4 纵向大阅读区</span><span class="pill">01 / 18</span></div>
+              <div class="doc"><div class="line w4"></div><div class="line w1"></div><div class="line w2"></div><div class="line w2"></div><div class="line w3"></div><div class="line w5"></div><div class="line w2"></div><div class="line w1"></div><div class="line w4"></div><div class="line w2"></div><div class="line w3"></div><div class="line w5"></div><div class="line w2"></div></div>
+            </div>
+          </div>
+          <aside class="right"><h3>关联内容</h3><div class="muted">在一个详情壳子里切换不同媒体类型，避免为 PDF、视频、图片分别做三套交互。</div><div class="assets" style="margin-top:20px">
+            <div class="asset"><strong>封面预览</strong><span>展示当前资料封面或缩略图</span><div class="thumb"></div></div>
+            <div class="asset"><strong>关联视频</strong><span>可推荐与当前资料有关的演示视频</span><div class="thumb"></div></div>
+            <div class="asset"><strong>推荐案例</strong><span>浏览资料后继续引导查看对应项目案例</span><div class="thumb"></div></div>
+            <div class="asset"><strong>扩展操作</strong><span>底部可继续接返回首页、二维码分享、收藏、自动播放等能力。</span></div>
+          </div></aside>
+        </div>
+      </div>
+      <div class="noteBox n1"><strong>核心体验区</strong><span>这里是客户最容易代入成品效果的部分，建议保持大内容区、小干扰，突出可读性和可看性。</span></div>
+      <div class="noteBox n2"><strong>兼容多媒体</strong><span>如果后续客户要“一个页面里既看资料又看视频”，这套详情结构天然适配，不需要重构。</span></div>
+    </section>
+
+    <section class="screen editorScreen">
+      <div class="head">
+        <div class="title"><span class="num">04</span><div><h2>后台编排页</h2><p>运营维护、拖拽编排、属性设置、预览发布</p></div></div>
+        <p class="sub">适合向客户说明后续页面如何维护，不必每次都找开发改代码</p>
+      </div>
+      <div class="surface">
+        <div class="editor">
+          <aside class="toolbox"><h3>组件库</h3><div class="tools">
+            <div class="tool on"><strong>按钮组件</strong><span>拖入画布</span></div>
+            <div class="tool"><strong>视频组件</strong><span>轮播 / 单播</span></div>
+            <div class="tool"><strong>公告组件</strong><span>滚动文案</span></div>
+            <div class="tool"><strong>时间组件</strong><span>显示时间</span></div>
+            <div class="tool"><strong>图片组</strong><span>列表 / 轮播 / 墙</span></div>
+            <div class="tool"><strong>文档区</strong><span>PDF / Excel / Word</span></div>
+            <div class="tool"><strong>搜索框</strong><span>热点词检索</span></div>
+          </div></aside>
+          <main class="editorCenter">
+            <div class="canvasbar"><div><h3>首页画布</h3><div class="muted">拖拽布局 / 精确坐标 / 对齐分布 / 全局样式应用</div></div><div class="row"><span class="chip">预览</span><span class="chip on">设计中</span><span class="chip">发布</span></div></div>
+            <div class="stage">
+              <div class="block" style="left:26px;top:24px;width:240px;height:88px">LOGO / 标题</div>
+              <div class="block" style="right:28px;top:24px;width:180px;height:76px">时间模块</div>
+              <div class="block heroB sel" style="left:34px;top:138px;width:430px;height:258px">视频主区域<div class="dot"></div></div>
+              <div class="block" style="right:30px;top:144px;width:240px;height:104px">功能按钮 A</div>
+              <div class="block" style="right:30px;top:266px;width:240px;height:104px">功能按钮 B</div>
+              <div class="block" style="left:34px;bottom:42px;width:560px;height:84px">公告条 / 滚动消息 / 活动提醒</div>
+            </div>
+          </main>
+          <aside class="propsPanel"><h3>属性面板</h3><div class="props">
+            <div class="prop"><strong>当前选中</strong><span>组件：视频主区域</span><div class="grid2"><div class="mini">X: 34</div><div class="mini">Y: 138</div><div class="mini">宽: 430</div><div class="mini">高: 258</div></div></div>
+            <div class="prop"><strong>行为设置</strong><div class="grid2"><div class="mini">循环播放：开</div><div class="mini">自动返回：首页</div><div class="mini">展示模式：轮播</div><div class="mini">切换速度：8 秒</div></div></div>
+            <div class="prop"><strong>快捷操作</strong><div class="grid2"><div class="mini">应用到所有页面</div><div class="mini">自动对齐</div><div class="mini">复制样式</div><div class="mini">保存模板</div></div></div>
+          </div></aside>
+        </div>
+      </div>
+      <div class="noteBox n1"><strong>保留旧系统能力</strong><span>这里承接旧版“设计模式”的核心能力，但界面更现代，客户更容易接受“运营维护而非代码维护”的概念。</span></div>
+      <div class="noteBox n2"><strong>交付时好讲清</strong><span>提案阶段就把后台画出来，能减少客户对“后期自己能不能维护”的疑问，推进成交和需求确认。</span></div>
+    </section>
+  </div>
+</body>
+</html>
