@@ -3,6 +3,8 @@
   const currentPage = document.body.dataset.page || "default";
   const prizes = config.prizes || [];
   const playerStorageKey = "sushi-fleur-demo-player-id";
+  const wheelGrantKey = "sushi-fleur-wheel-granted";
+
   const wheel = document.querySelector("[data-wheel]");
   const spinButton = document.querySelector("[data-spin-button]");
   const spinStatus = document.querySelector("[data-spin-status]");
@@ -12,23 +14,20 @@
   const resultCode = document.querySelector("[data-result-code]");
   const resultHint = document.querySelector("[data-result-hint]");
   const copyButton = document.querySelector("[data-copy-button]");
-  const demoResetButton = document.querySelector("[data-demo-reset]");
-  const stepJumpButton = document.querySelector("[data-jump-wheel]");
-  const reviewButtons = document.querySelectorAll("[data-review-button]");
   const rewardsGrid = document.querySelector("[data-rewards-grid]");
-  const demoNote = document.querySelector("[data-demo-note]");
-  const reviewAssist = document.querySelector("[data-review-assist]");
-  const reviewAssistTitle = document.querySelector("[data-review-assist-title]");
-  const reviewAssistText = document.querySelector("[data-review-assist-text]");
-  const reviewReopenButton = document.querySelector("[data-review-reopen]");
-  const returnWheelButton = document.querySelector("[data-return-wheel]");
-  const reviewSessionKey = "sushi-fleur-review-started";
+  const ratingButtons = document.querySelectorAll("[data-rating-value]");
+  const feedbackModal = document.querySelector("[data-feedback-modal]");
+  const feedbackForm = document.querySelector("[data-feedback-form]");
+  const feedbackInput = document.querySelector("[data-feedback-input]");
+  const feedbackStatus = document.querySelector("[data-feedback-status]");
+  const feedbackSubmitButton = document.querySelector("[data-feedback-submit]");
+  const feedbackCancelButtons = document.querySelectorAll("[data-feedback-cancel]");
 
   const state = {
     spinning: false,
     rotation: 0,
     pendingResult: null,
-    hasRedirectedToWheel: false,
+    selectedRating: 0,
   };
 
   function getPlayerId() {
@@ -40,7 +39,126 @@
     return current;
   }
 
+  function updateStatus(text) {
+    if (spinStatus) {
+      spinStatus.textContent = text;
+    }
+  }
+
+  function grantWheelAccess() {
+    sessionStorage.setItem(wheelGrantKey, "1");
+  }
+
+  function clearWheelAccess() {
+    sessionStorage.removeItem(wheelGrantKey);
+  }
+
+  function redirectToWheel(reason) {
+    if (!config.wheelUrl) {
+      return;
+    }
+
+    grantWheelAccess();
+    window.location.href = `${config.wheelUrl}?from=${encodeURIComponent(reason)}`;
+  }
+
+  function redirectToGameTest() {
+    if (!config.gameTestUrl) {
+      return;
+    }
+
+    window.location.href = config.gameTestUrl;
+  }
+
+  function showFeedbackStatus(message) {
+    if (!feedbackStatus) {
+      return;
+    }
+
+    feedbackStatus.hidden = message === "";
+    feedbackStatus.textContent = message;
+  }
+
+  function openFeedbackModal(rating) {
+    if (!feedbackModal || !feedbackInput) {
+      redirectToWheel("feedback");
+      return;
+    }
+
+    state.selectedRating = rating;
+    feedbackModal.hidden = false;
+    document.body.classList.add("has-modal");
+    feedbackInput.value = "";
+    showFeedbackStatus("");
+    window.requestAnimationFrame(() => {
+      feedbackInput.focus();
+    });
+  }
+
+  function closeFeedbackModal() {
+    if (!feedbackModal) {
+      return;
+    }
+
+    feedbackModal.hidden = true;
+    document.body.classList.remove("has-modal");
+    state.selectedRating = 0;
+    showFeedbackStatus("");
+    if (feedbackInput) {
+      feedbackInput.value = "";
+    }
+  }
+
+  async function submitFeedback(event) {
+    event.preventDefault();
+
+    if (state.selectedRating < 1 || state.selectedRating > 4) {
+      closeFeedbackModal();
+      return;
+    }
+
+    if (feedbackSubmitButton) {
+      feedbackSubmitButton.disabled = true;
+      feedbackSubmitButton.textContent = "Envoi...";
+    }
+
+    showFeedbackStatus("Envoi en cours...");
+
+    try {
+      if (config.feedbackEndpoint) {
+        const response = await fetch(config.feedbackEndpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          keepalive: true,
+          body: JSON.stringify({
+            playerId: getPlayerId(),
+            rating: state.selectedRating,
+            message: feedbackInput ? feedbackInput.value.trim() : "",
+          }),
+        });
+
+        if (!response.ok) {
+          throw new Error("feedback_request_failed");
+        }
+      }
+    } catch (error) {
+      console.error("Feedback submission failed.", error);
+    } finally {
+      if (feedbackSubmitButton) {
+        feedbackSubmitButton.disabled = false;
+        feedbackSubmitButton.textContent = "Envoyer";
+      }
+      redirectToWheel("feedback");
+    }
+  }
+
   function renderRewards() {
+    if (!rewardsGrid) {
+      return;
+    }
+
     rewardsGrid.innerHTML = "";
     prizes.forEach((prize) => {
       const card = document.createElement("article");
@@ -57,6 +175,10 @@
   }
 
   function renderWheel() {
+    if (!wheel || prizes.length === 0) {
+      return;
+    }
+
     const segmentAngle = 360 / prizes.length;
     const gradient = prizes
       .map((prize, index) => {
@@ -84,87 +206,34 @@
     });
   }
 
-  function updateStatus(text) {
-    spinStatus.textContent = text;
-  }
-
   function highlightSpinButton() {
     if (!spinButton) {
       return;
     }
+
     spinButton.classList.add("is-pulsing");
     window.setTimeout(() => {
       spinButton.classList.remove("is-pulsing");
     }, 2200);
   }
 
-  function showReviewAssist(stateName) {
-    if (!reviewAssist) {
-      return;
-    }
-
-    reviewAssist.hidden = false;
-    reviewAssist.classList.toggle("is-returned", stateName === "returned");
-
-    if (stateName === "opened") {
-      reviewAssistTitle.textContent = "Google Avis est ouvert";
-      reviewAssistText.textContent = "Laissez votre avis dans l'autre onglet, puis revenez ici et appuyez sur \"Je suis de retour\" pour continuer.";
-      return;
-    }
-
-    if (stateName === "returned") {
-      reviewAssistTitle.textContent = "Bon retour";
-      reviewAssistText.textContent = "La page de jeu est toujours la. Descendez vers la roue et lancez votre tirage.";
-    }
-  }
-
-  function markReturnedFromReview() {
-    if (currentPage !== "wheel" && config.wheelUrl) {
-      redirectToWheel();
-      return;
-    }
-
-    showReviewAssist("returned");
-    updateStatus("De retour depuis Google Avis. Vous pouvez maintenant lancer la roue.");
-    document.querySelector("#wheel-section").scrollIntoView({
-      behavior: "smooth",
-      block: "start",
-    });
-    highlightSpinButton();
-  }
-
-  function openReviewFlow() {
-    sessionStorage.setItem(reviewSessionKey, String(Date.now()));
-    showReviewAssist("opened");
-    updateStatus("Google Avis s'ouvre dans un nouvel onglet. Revenez ensuite ici.");
-
-    const newWindow = window.open(config.reviewUrl, "_blank", "noopener,noreferrer");
-    if (!newWindow) {
-      updateStatus("Si aucun nouvel onglet ne s'ouvre, autorisez les popups puis reessayez.");
-    }
-  }
-
-  function redirectToWheel() {
-    if (state.hasRedirectedToWheel || !config.wheelUrl) {
-      return;
-    }
-
-    state.hasRedirectedToWheel = true;
-    sessionStorage.removeItem(reviewSessionKey);
-    window.location.href = `${config.wheelUrl}?from=review`;
-  }
-
   function showResult(result) {
+    if (!resultCard) {
+      return;
+    }
+
     resultCard.hidden = false;
     resultTitle.textContent = result.prize.label;
     resultText.textContent = result.prize.description;
     resultCode.textContent = result.claimCode;
-    resultHint.textContent = result.demoMode
-      ? "Code de demonstration genere localement. Montrez-le a l equipe pour valider le parcours."
-      : "Montrez ce code a l equipe pour verification.";
+    resultHint.textContent = "Montrez ce code a notre equipe pour recuperer votre surprise.";
   }
 
   function hideResult() {
+    if (!resultCard) {
+      return;
+    }
+
     resultCard.hidden = true;
     resultTitle.textContent = "";
     resultText.textContent = "";
@@ -173,16 +242,12 @@
   }
 
   async function runSpin() {
-    if (!spinButton || !wheel) {
-      return;
-    }
-
-    if (state.spinning) {
+    if (!spinButton || !wheel || state.spinning || prizes.length === 0) {
       return;
     }
 
     hideResult();
-    updateStatus("Preparation du tirage...");
+    updateStatus("Tirage en cours...");
     spinButton.disabled = true;
     state.spinning = true;
 
@@ -223,34 +288,6 @@
     }
   }
 
-  async function resetDemo() {
-    if (!config.demoMode) {
-      return;
-    }
-
-    updateStatus("Reinitialisation de la demo...");
-    const response = await fetch("/api/reset.php", { method: "POST" });
-    const payload = await response.json();
-    if (!response.ok || !payload.ok) {
-      updateStatus(payload.message || "Impossible de reinitialiser.");
-      return;
-    }
-
-    state.rotation = 0;
-    wheel.style.transition = "none";
-    wheel.style.transform = "rotate(0deg)";
-    void wheel.offsetWidth;
-    wheel.style.transition = "";
-    hideResult();
-    updateStatus("Demo reinitialisee. Vous pouvez relancer la roue.");
-    localStorage.removeItem(playerStorageKey);
-    sessionStorage.removeItem(reviewSessionKey);
-    if (reviewAssist) {
-      reviewAssist.hidden = true;
-      reviewAssist.classList.remove("is-returned");
-    }
-  }
-
   function bindEvents() {
     if (spinButton) {
       spinButton.addEventListener("click", runSpin);
@@ -263,7 +300,7 @@
         }
 
         showResult(state.pendingResult);
-        updateStatus("Tirage termine. Le code est pret.");
+        updateStatus("Votre code est pret.");
         spinButton.disabled = false;
         state.spinning = false;
         state.pendingResult = null;
@@ -278,111 +315,112 @@
         }
 
         try {
-          await navigator.clipboard.writeText(code);
+          if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(code);
+          } else {
+            const helper = document.createElement("input");
+            helper.type = "text";
+            helper.value = code;
+            helper.setAttribute("readonly", "readonly");
+            helper.style.position = "fixed";
+            helper.style.opacity = "0";
+            helper.style.pointerEvents = "none";
+            document.body.appendChild(helper);
+            helper.focus();
+            helper.select();
+            helper.setSelectionRange(0, helper.value.length);
+            const copied = document.execCommand("copy");
+            document.body.removeChild(helper);
+            if (!copied) {
+              throw new Error("copy_failed");
+            }
+          }
           copyButton.textContent = "Code copie";
           window.setTimeout(() => {
-            copyButton.textContent = "Copier le code";
+            copyButton.textContent = "Copier";
           }, 1600);
         } catch (_error) {
-          copyButton.textContent = "Copie impossible";
+          copyButton.textContent = "Code: " + code;
         }
       });
     }
 
-    if (demoResetButton) {
-      demoResetButton.addEventListener("click", resetDemo);
+    ratingButtons.forEach((button) => {
+      button.addEventListener("click", () => {
+        const rating = Number(button.dataset.ratingValue || 0);
+        if (!rating) {
+          return;
+        }
+
+        if (rating === 5) {
+          redirectToGameTest();
+          return;
+        }
+
+        openFeedbackModal(rating);
+      });
+    });
+
+    feedbackCancelButtons.forEach((button) => {
+      button.addEventListener("click", closeFeedbackModal);
+    });
+
+    if (feedbackForm) {
+      feedbackForm.addEventListener("submit", submitFeedback);
     }
 
-    if (stepJumpButton) {
-      stepJumpButton.addEventListener("click", () => {
-        document.querySelector("#wheel-section").scrollIntoView({
-          behavior: "smooth",
-          block: "start",
-        });
+    if (feedbackInput) {
+      feedbackInput.addEventListener("input", () => {
+        showFeedbackStatus("");
       });
     }
 
-    reviewButtons.forEach((button) => {
-      button.addEventListener("click", openReviewFlow);
-    });
-
-    if (reviewReopenButton) {
-      reviewReopenButton.addEventListener("click", openReviewFlow);
-    }
-
-    if (returnWheelButton) {
-      returnWheelButton.addEventListener("click", markReturnedFromReview);
-    }
-
-    window.addEventListener("focus", () => {
-      if (sessionStorage.getItem(reviewSessionKey)) {
-        if (currentPage === "wheel") {
-          showReviewAssist("returned");
-          return;
-        }
-        redirectToWheel();
-      }
-    });
-
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && sessionStorage.getItem(reviewSessionKey)) {
-        if (currentPage === "wheel") {
-          showReviewAssist("returned");
-          return;
-        }
-        redirectToWheel();
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && feedbackModal && !feedbackModal.hidden) {
+        closeFeedbackModal();
       }
     });
   }
 
-  function initDemoMode() {
-    if (!config.demoMode) {
+  function initLandingState() {
+    if (currentPage !== "landing") {
       return;
     }
 
-    demoNote.hidden = false;
-    if (demoResetButton) {
-      demoResetButton.hidden = false;
-    }
+    clearWheelAccess();
   }
 
-  function initReviewFlowState() {
-    if (sessionStorage.getItem(reviewSessionKey)) {
-      if (currentPage === "wheel") {
-        showReviewAssist("returned");
-        return;
-      }
-      redirectToWheel();
-    }
-  }
-
-  function initWheelReturnState() {
+  function initWheelState() {
     if (currentPage !== "wheel") {
-      return;
+      return true;
     }
 
     const params = new URLSearchParams(window.location.search);
-    if (params.get("from") === "review") {
-      updateStatus("Retour detecte depuis la page Google. Lancez maintenant la roue.");
+    const from = params.get("from");
+
+    if (from === "feedback") {
+      grantWheelAccess();
+      updateStatus("Merci. Vous pouvez tourner la roue.");
       highlightSpinButton();
-      document.querySelector("#wheel-section")?.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
-      });
+      return true;
     }
+
+    const granted = sessionStorage.getItem(wheelGrantKey) === "1";
+    if (!granted) {
+      window.location.replace("/");
+      return false;
+    }
+
+    updateStatus("Appuyez sur le bouton pour commencer.");
+    return true;
   }
 
-  if (rewardsGrid) {
-    renderRewards();
+  if (currentPage === "wheel" && !initWheelState()) {
+    return;
   }
-  if (wheel) {
-    renderWheel();
-  }
+
+  renderRewards();
+  renderWheel();
   bindEvents();
-  initDemoMode();
-  initReviewFlowState();
-  initWheelReturnState();
-  if (spinStatus && currentPage !== "wheel") {
-    updateStatus("Appuyez sur le bouton pour lancer une demonstration complete.");
-  }
+  initLandingState();
 })();

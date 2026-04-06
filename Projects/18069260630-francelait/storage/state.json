@@ -1,12 +1,12 @@
 {
     "prizes": {
         "signature_discount": {
-            "remaining": 11,
-            "claimed": 1
+            "remaining": 10,
+            "claimed": 2
         },
         "salmon_roll": {
-            "remaining": 9,
-            "claimed": 1
+            "remaining": 8,
+            "claimed": 2
         },
         "miso_combo": {
             "remaining": 10,
@@ -17,12 +17,12 @@
             "claimed": 0
         },
         "dessert_offer": {
-            "remaining": 6,
-            "claimed": 0
+            "remaining": 4,
+            "claimed": 2
         },
         "fidelity_points": {
-            "remaining": 20,
-            "claimed": 0
+            "remaining": 19,
+            "claimed": 1
         },
         "thank_you": {
             "remaining": null,
@@ -47,6 +47,51 @@
             "date": "2026-03-27",
             "createdAt": "2026-03-27T03:01:55+00:00",
             "ip": "172.16.0.33"
+        },
+        {
+            "playerId": "player-tumcucx6mne360e9",
+            "prizeId": "salmon_roll",
+            "label": "California saumon offert",
+            "code": "SF-0331-3GUUA7",
+            "date": "2026-03-31",
+            "createdAt": "2026-03-31T03:57:28+00:00",
+            "ip": "172.16.0.34"
+        },
+        {
+            "playerId": "player-vzx3cpmjmnmnll4m",
+            "prizeId": "dessert_offer",
+            "label": "Dessert du jour offert",
+            "code": "SF-0406-FXKS9B",
+            "date": "2026-04-06",
+            "createdAt": "2026-04-06T03:51:42+00:00",
+            "ip": "172.16.0.34"
+        },
+        {
+            "playerId": "player-vzx3cpmjmnmnll4m",
+            "prizeId": "dessert_offer",
+            "label": "Dessert du jour offert",
+            "code": "SF-0406-F9G7PQ",
+            "date": "2026-04-06",
+            "createdAt": "2026-04-06T03:52:36+00:00",
+            "ip": "172.16.0.34"
+        },
+        {
+            "playerId": "player-9b7ih186mnmo0d1x",
+            "prizeId": "fidelity_points",
+            "label": "15 points fidelite",
+            "code": "SF-0406-ES4N6R",
+            "date": "2026-04-06",
+            "createdAt": "2026-04-06T04:03:07+00:00",
+            "ip": "172.16.0.34"
+        },
+        {
+            "playerId": "player-9b7ih186mnmo0d1x",
+            "prizeId": "signature_discount",
+            "label": "Plateau signature -20%",
+            "code": "SF-0406-SJWFS2",
+            "date": "2026-04-06",
+            "createdAt": "2026-04-06T04:06:59+00:00",
+            "ip": "172.16.0.34"
         }
     ],
     "last_reset_at": "2026-03-27T02:54:23+00:00"

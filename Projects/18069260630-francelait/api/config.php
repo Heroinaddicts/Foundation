@@ -2,23 +2,36 @@
 
 return [
     'brand' => [
-        'name' => 'SUSHI FLEUR',
-        'tagline' => 'Roulette gourmande & avis Google',
-        'city' => 'France',
-        'review_url' => 'https://g.page/r/CXSV9nTCcBCaEAE/review',
+        'name' => 'Fuuki',
+        'tagline' => 'Votre Bistro japonais a Paris',
+        'city' => 'Paris',
+        'address' => '113 Rue Chevaleret, 75013 Paris',
+        'phone' => '09 56 75 02 53',
+        'signature_items' => [
+            'Waribao',
+            'Donburi',
+            'Omu-rice',
+            'Ramen',
+        ],
+    ],
+    'links' => [
+        'game_test_url' => 'https://gametest.com',
     ],
     'activity' => [
-        'title' => 'Merci de votre visite',
-        'headline' => 'Partagez votre experience et tentez votre chance.',
-        'subheadline' => 'Un mini site mobile pour inviter les clients a laisser un avis Google, revenir sur la page et lancer une roue cadeau.',
+        'title' => 'CONDITION POUR JOUER',
+        'headline' => 'Laissez votre avis et accedez a la suite du parcours.',
+        'subheadline' => 'Prototype local avec choix de note, message prive et roue cadeau.',
         'demo_mode' => true,
         'demo_note' => 'Mode demonstration locale active. Les limites anti-abus strictes ne sont pas encore appliquees.',
         'rules' => [
-            'Scannez le QR code du restaurant pour ouvrir cette page.',
-            'Ouvrez la page Google Avis si vous souhaitez partager votre experience.',
-            'Revenez ici et lancez la roue pour obtenir une recompense du jour.',
-            'Montrez le code gagne a l equipe du restaurant pour verification.',
+            'Laissez votre avis sur nous.',
+            'Rescannez le QR code.',
+            'Lancez la roue.',
         ],
+        'feedback_title' => 'Votre avis compte pour nous',
+        'feedback_placeholder' => 'Partagez votre avis ici...',
+        'feedback_cancel_label' => 'Annuler',
+        'feedback_submit_label' => 'Envoyer',
         'disclaimer' => 'Prototype local pour validation visuelle et fonctionnelle. Les conditions commerciales et legales pourront etre ajustees avant mise en ligne.',
     ],
     'prizes' => [

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-$scanUrl = 'http://172.16.0.32:8090/';
+$scanUrl = 'http://51.77.158.6/';
 $reviewUrl = 'https://g.page/r/CXSV9nTCcBCaEAE/review';
 ?>
 <!DOCTYPE html>
@@ -184,36 +184,36 @@ $reviewUrl = 'https://g.page/r/CXSV9nTCcBCaEAE/review';
 
             <div>
                 <span class="eyebrow">录屏演示入口</span>
-                <h1>SUSHI FLEUR<br>扫码流程</h1>
-                <p>这页是给你录视频用的。电脑打开本页，手机直接扫码左侧二维码，就会进入本地活动页。随后你可以继续演示跳转 Google Review、返回页面、转盘抽奖和展示核销码。</p>
+                <h1>SUSHI FLEUR<br>两次扫码流程</h1>
+                <p>这页是给你录视频用的。电脑打开本页，手机第一次扫码进入评价引导页；点击 Google Review 后，5 分钟内第二次扫码会直接进入转盘页。</p>
 
                 <div class="steps">
                     <div class="step">
                         <div class="badge">1</div>
                         <div>
-                            <strong>电脑打开这个页面</strong>
-                            <p>建议全屏展示二维码，方便手机镜头快速识别。</p>
+                            <strong>电脑打开本页</strong>
+                            <p>建议全屏显示二维码，方便手机镜头快速识别。</p>
                         </div>
                     </div>
                     <div class="step">
                         <div class="badge">2</div>
                         <div>
-                            <strong>手机扫一扫二维码</strong>
-                            <p>二维码内容就是本机局域网地址：<?= htmlspecialchars($scanUrl, ENT_QUOTES, 'UTF-8') ?></p>
+                            <strong>手机第一次扫码</strong>
+                            <p>第一次扫码进入首页，点击 Google 按钮后会开启 5 分钟资格窗口。</p>
                         </div>
                     </div>
                     <div class="step">
                         <div class="badge">3</div>
                         <div>
-                            <strong>进入活动页后继续完整流程</strong>
-                            <p>点击 Google 留评按钮，再返回页面，点击转盘按钮，最后展示中奖码。</p>
+                            <strong>5 分钟内第二次扫码</strong>
+                            <p>第二次扫同一个码会直接打开转盘页，然后点击抽奖并展示中奖码。</p>
                         </div>
                     </div>
                 </div>
 
                 <div class="actions">
                     <a class="button button--primary" href="<?= htmlspecialchars($scanUrl, ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noreferrer">
-                        直接打开活动页
+                        直接打开首扫页
                     </a>
                     <a class="button button--ghost" href="<?= htmlspecialchars($reviewUrl, ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noreferrer">
                         打开 Google Review
@@ -221,7 +221,7 @@ $reviewUrl = 'https://g.page/r/CXSV9nTCcBCaEAE/review';
                 </div>
 
                 <div class="note">
-                    当前二维码指向本机局域网 IP。只要电脑 IP 还是 <strong>172.16.0.32</strong>，手机就能继续扫；如果电脑换网或 IP 变了，这张码需要重新生成。
+                    当前二维码指向服务器公网地址 <strong>51.77.158.6</strong>。只要站点在线，手机用 4G、5G 或店内 Wi‑Fi 都可以直接扫码访问。
                 </div>
             </div>
         </section>
