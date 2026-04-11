@@ -4,6 +4,7 @@
   const prizes = config.prizes || [];
   const playerStorageKey = "sushi-fleur-demo-player-id";
   const wheelGrantKey = "sushi-fleur-wheel-granted";
+  const reviewReturnKey = "sushi-fleur-review-return-until";
 
   const wheel = document.querySelector("[data-wheel]");
   const spinButton = document.querySelector("[data-spin-button]");
@@ -39,6 +40,34 @@
     return current;
   }
 
+  function reviewReturnWindowMs() {
+    const seconds = Number(config.reviewReturnWindowSeconds || 300);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 300000;
+  }
+
+  function setReviewReturnWindow() {
+    localStorage.setItem(reviewReturnKey, String(Date.now() + reviewReturnWindowMs()));
+  }
+
+  function clearReviewReturnWindow() {
+    localStorage.removeItem(reviewReturnKey);
+  }
+
+  function hasActiveReviewReturnWindow() {
+    const raw = Number(localStorage.getItem(reviewReturnKey) || 0);
+    if (!Number.isFinite(raw) || raw <= 0) {
+      localStorage.removeItem(reviewReturnKey);
+      return false;
+    }
+
+    if (Date.now() > raw) {
+      localStorage.removeItem(reviewReturnKey);
+      return false;
+    }
+
+    return true;
+  }
+
   function updateStatus(text) {
     if (spinStatus) {
       spinStatus.textContent = text;
@@ -67,6 +96,7 @@
       return;
     }
 
+    setReviewReturnWindow();
     window.location.href = config.gameTestUrl;
   }
 
@@ -268,6 +298,7 @@
       }
 
       state.pendingResult = payload;
+      clearReviewReturnWindow();
       const segmentAngle = 360 / prizes.length;
       const current = ((state.rotation % 360) + 360) % 360;
       const targetCenter = payload.prize.index * segmentAngle + segmentAngle / 2;
@@ -382,10 +413,16 @@
 
   function initLandingState() {
     if (currentPage !== "landing") {
-      return;
+      return true;
+    }
+
+    if (hasActiveReviewReturnWindow()) {
+      redirectToWheel("review-return");
+      return false;
     }
 
     clearWheelAccess();
+    return true;
   }
 
   function initWheelState() {
@@ -399,6 +436,20 @@
     if (from === "feedback") {
       grantWheelAccess();
       updateStatus("Votre tirage est pret.");
+      highlightSpinButton();
+      return true;
+    }
+
+    if (from === "review-return") {
+      grantWheelAccess();
+      updateStatus("Merci pour votre avis. Votre tirage est pret.");
+      highlightSpinButton();
+      return true;
+    }
+
+    if (hasActiveReviewReturnWindow()) {
+      grantWheelAccess();
+      updateStatus("Merci pour votre avis. Votre tirage est pret.");
       highlightSpinButton();
       return true;
     }
@@ -417,8 +468,11 @@
     return;
   }
 
+  if (!initLandingState()) {
+    return;
+  }
+
   renderRewards();
   renderWheel();
   bindEvents();
-  initLandingState();
 })();

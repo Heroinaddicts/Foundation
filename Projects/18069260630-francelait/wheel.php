@@ -10,6 +10,7 @@ $publicConfig = [
     'wheelUrl' => '/wheel.php',
     'gameTestUrl' => $config['links']['game_test_url'],
     'feedbackEndpoint' => '/api/feedback.php',
+    'reviewReturnWindowSeconds' => (int) ($config['activity']['review_return_window_seconds'] ?? 300),
     'prizes' => array_map(
         static fn(array $prize): array => [
             'id' => $prize['id'],

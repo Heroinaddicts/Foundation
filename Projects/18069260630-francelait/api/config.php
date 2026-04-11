@@ -21,6 +21,7 @@ return [
         'title' => 'CONDITION POUR JOUER',
         'headline' => 'Laissez votre avis et accedez a la suite du parcours.',
         'subheadline' => 'Prototype local avec choix de note, message prive et roue cadeau.',
+        'review_return_window_seconds' => 300,
         'demo_mode' => true,
         'demo_note' => 'Mode demonstration locale active. Les limites anti-abus strictes ne sont pas encore appliquees.',
         'rules' => [
