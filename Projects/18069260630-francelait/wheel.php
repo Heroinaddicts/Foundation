@@ -36,15 +36,13 @@ $publicConfig = [
     <div class="page-shell">
         <header class="hero hero--compact hero--wheel">
             <div class="wheel-hero">
-                <div class="wheel-hero__headline">
-                    <div class="brand-chip">
-                        <span class="brand-chip__dot"></span>
-                        <span><?= htmlspecialchars($config['brand']['name'], ENT_QUOTES, 'UTF-8') ?></span>
-                    </div>
-                    <h1 class="wheel-hero__title">Tournez la roue</h1>
+                <div class="brand-chip brand-chip--wheel">
+                    <span class="brand-chip__dot"></span>
+                    <span><?= htmlspecialchars($config['brand']['name'], ENT_QUOTES, 'UTF-8') ?></span>
                 </div>
-                <div class="wheel-hero__copy">
-                    <p class="wheel-hero__text">Appuyez et decouvrez votre surprise du jour.</p>
+                <div class="wheel-hero__summary">
+                    <p class="wheel-hero__eyebrow">Roue cadeau</p>
+                    <p class="wheel-hero__text">Touchez le bouton puis laissez la roue choisir.</p>
                 </div>
             </div>
         </header>
@@ -55,8 +53,6 @@ $publicConfig = [
                     <button class="button button--primary button--spin" type="button" data-spin-button>
                         Tourner la roue
                     </button>
-
-                    <p class="panel-stack__hint">Touchez le bouton pour lancer votre tirage.</p>
 
                     <div class="status-card status-card--compact">
                         <span class="status-card__dot" aria-hidden="true"></span>

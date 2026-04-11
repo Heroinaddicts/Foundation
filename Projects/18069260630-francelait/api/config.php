@@ -15,7 +15,7 @@ return [
         ],
     ],
     'links' => [
-        'game_test_url' => 'https://www.google.com/search?ibp=gwp;0,7&q=Fuuki&ludocid=3545438579119760162&lsig=AB86z5WNI8ZrLx_rYNZx6CmVVU-5#lkt=LocalPoiReviews&lpg=cid:CgIgAQ%3D%3D',
+        'game_test_url' => 'https://g.page/r/CXSV9nTCcBCaEAE/review',
     ],
     'activity' => [
         'title' => 'CONDITION POUR JOUER',

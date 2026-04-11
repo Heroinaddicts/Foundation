@@ -247,7 +247,7 @@
     }
 
     hideResult();
-    updateStatus("Tirage en cours...");
+    updateStatus("La roue tourne...");
     spinButton.disabled = true;
     state.spinning = true;
 
@@ -268,8 +268,6 @@
       }
 
       state.pendingResult = payload;
-      updateStatus("La roue tourne...");
-
       const segmentAngle = 360 / prizes.length;
       const current = ((state.rotation % 360) + 360) % 360;
       const targetCenter = payload.prize.index * segmentAngle + segmentAngle / 2;
@@ -300,7 +298,7 @@
         }
 
         showResult(state.pendingResult);
-        updateStatus("Votre code est pret.");
+        updateStatus("Code pret a presenter.");
         spinButton.disabled = false;
         state.spinning = false;
         state.pendingResult = null;
@@ -400,7 +398,7 @@
 
     if (from === "feedback") {
       grantWheelAccess();
-      updateStatus("Merci. Vous pouvez tourner la roue.");
+      updateStatus("Votre tirage est pret.");
       highlightSpinButton();
       return true;
     }
@@ -411,7 +409,7 @@
       return false;
     }
 
-    updateStatus("Appuyez sur le bouton pour commencer.");
+    updateStatus("Touchez le bouton pour lancer.");
     return true;
   }
 
