@@ -41,10 +41,7 @@ $publicConfig = [
                     <?= htmlspecialchars($config['activity']['title'], ENT_QUOTES, 'UTF-8') ?>
                 </h1>
 
-                <p class="landing-card__lede">
-                    Merci pour votre visite chez <?= htmlspecialchars($config['brand']['name'], ENT_QUOTES, 'UTF-8') ?>.
-                    Choisissez votre note pour continuer.
-                </p>
+                <p class="landing-card__lede">Veuillez attribuer une note &agrave; votre exp&eacute;rience.</p>
 
                 <div class="rating-card">
                     <p class="rating-card__title">Choisissez votre note</p>
@@ -56,22 +53,10 @@ $publicConfig = [
                                 data-rating-value="<?= $rating ?>"
                                 aria-label="<?= $rating ?> <?= $rating > 1 ? 'etoiles' : 'etoile' ?>"
                             >
-                                <span aria-hidden="true">&#9733;</span>
+                                <span class="star-rating__icon" aria-hidden="true"></span>
                             </button>
                         <?php endfor; ?>
                     </div>
-                </div>
-
-                <div class="landing-card__meta">
-                    <span class="info-pill">
-                        <?= htmlspecialchars($config['brand']['address'], ENT_QUOTES, 'UTF-8') ?>
-                    </span>
-                </div>
-
-                <div class="landing-card__tags" aria-label="Specialites">
-                    <?php foreach ($config['brand']['signature_items'] as $item): ?>
-                        <span class="tag-chip"><?= htmlspecialchars($item, ENT_QUOTES, 'UTF-8') ?></span>
-                    <?php endforeach; ?>
                 </div>
 
                 <ol class="landing-card__rules">

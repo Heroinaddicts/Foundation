@@ -29,25 +29,12 @@ $publicConfig = [
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title><?= htmlspecialchars($config['brand']['name'], ENT_QUOTES, 'UTF-8') ?> | Roue cadeau</title>
-    <meta name="description" content="Tournez la roue cadeau de Fuuki apres avoir laisse votre avis.">
+    <meta name="description" content="Tournez la roue cadeau de <?= htmlspecialchars($config['brand']['name'], ENT_QUOTES, 'UTF-8') ?> apres avoir laisse votre avis.">
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <link rel="stylesheet" href="/assets/css/styles.css?v=<?= htmlspecialchars($cssVersion, ENT_QUOTES, 'UTF-8') ?>">
 </head>
 <body data-page="wheel">
     <div class="page-shell">
-        <header class="hero hero--compact hero--wheel">
-            <div class="wheel-hero">
-                <div class="brand-chip brand-chip--wheel">
-                    <span class="brand-chip__dot"></span>
-                    <span><?= htmlspecialchars($config['brand']['name'], ENT_QUOTES, 'UTF-8') ?></span>
-                </div>
-                <div class="wheel-hero__summary">
-                    <p class="wheel-hero__eyebrow">Roue cadeau</p>
-                    <p class="wheel-hero__text">Touchez le bouton puis laissez la roue choisir.</p>
-                </div>
-            </div>
-        </header>
-
         <section class="section section--wheel" id="wheel-section">
             <div class="wheel-layout">
                 <div class="panel-stack panel-stack--wheel">
@@ -59,21 +46,6 @@ $publicConfig = [
                         <span class="status-card__dot" aria-hidden="true"></span>
                         <p data-spin-status>Appuyez sur le bouton pour commencer.</p>
                     </div>
-
-                    <div class="result-card" data-result-card hidden>
-                        <h3 data-result-title></h3>
-                        <p data-result-text></p>
-                        <div class="claim-code">
-                            <span class="claim-code__label">Code a presenter</span>
-                            <span class="claim-code__value" data-result-code></span>
-                        </div>
-                        <p data-result-hint></p>
-                        <div class="result-card__actions">
-                            <button class="button button--secondary" type="button" data-copy-button>
-                                Copier
-                            </button>
-                        </div>
-                    </div>
                 </div>
 
                 <div class="wheel-stage">
@@ -81,6 +53,21 @@ $publicConfig = [
                     <div class="wheel" data-wheel aria-label="Roue cadeau"></div>
                 </div>
             </div>
+        </section>
+    </div>
+
+    <div class="prize-modal" data-result-card hidden>
+        <div class="prize-modal__backdrop" data-result-close aria-hidden="true"></div>
+        <section
+            class="prize-modal__panel"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="prize-title"
+        >
+            <p class="prize-modal__celebration">F&eacute;licitations</p>
+            <p class="prize-modal__subtitle">Vous avez gagn&eacute;!</p>
+            <h2 class="prize-modal__prize" id="prize-title" data-result-title>Figurines de collection</h2>
+            <p class="prize-modal__note">Veuillez bien vouloir pr&eacute;senter l'&eacute;cran de gain au personnel.</p>
         </section>
     </div>
 

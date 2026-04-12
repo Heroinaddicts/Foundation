@@ -15,6 +15,7 @@
   const resultCode = document.querySelector("[data-result-code]");
   const resultHint = document.querySelector("[data-result-hint]");
   const copyButton = document.querySelector("[data-copy-button]");
+  const resultCloseButtons = document.querySelectorAll("[data-result-close]");
   const rewardsGrid = document.querySelector("[data-rewards-grid]");
   const ratingButtons = document.querySelectorAll("[data-rating-value]");
   const feedbackModal = document.querySelector("[data-feedback-modal]");
@@ -74,6 +75,18 @@
     }
   }
 
+  function setSelectedRating(rating) {
+    state.selectedRating = rating;
+    ratingButtons.forEach((button) => {
+      const value = Number(button.dataset.ratingValue || 0);
+      button.classList.toggle("is-active", value > 0 && value <= rating);
+    });
+  }
+
+  function clearSelectedRating() {
+    setSelectedRating(0);
+  }
+
   function grantWheelAccess() {
     sessionStorage.setItem(wheelGrantKey, "1");
   }
@@ -97,7 +110,9 @@
     }
 
     setReviewReturnWindow();
-    window.location.href = config.gameTestUrl;
+    window.setTimeout(() => {
+      window.location.href = config.gameTestUrl;
+    }, 140);
   }
 
   function showFeedbackStatus(message) {
@@ -115,7 +130,7 @@
       return;
     }
 
-    state.selectedRating = rating;
+    setSelectedRating(rating);
     feedbackModal.hidden = false;
     document.body.classList.add("has-modal");
     feedbackInput.value = "";
@@ -132,7 +147,7 @@
 
     feedbackModal.hidden = true;
     document.body.classList.remove("has-modal");
-    state.selectedRating = 0;
+    clearSelectedRating();
     showFeedbackStatus("");
     if (feedbackInput) {
       feedbackInput.value = "";
@@ -253,10 +268,20 @@
     }
 
     resultCard.hidden = false;
-    resultTitle.textContent = result.prize.label;
-    resultText.textContent = result.prize.description;
-    resultCode.textContent = result.claimCode;
-    resultHint.textContent = "Montrez ce code a notre equipe pour recuperer votre surprise.";
+    document.body.classList.add("has-modal");
+
+    if (resultTitle) {
+      resultTitle.textContent = result.prize.label;
+    }
+    if (resultText) {
+      resultText.textContent = result.prize.description;
+    }
+    if (resultCode) {
+      resultCode.textContent = result.claimCode;
+    }
+    if (resultHint) {
+      resultHint.textContent = "Montrez ce code à notre équipe pour récupérer votre surprise.";
+    }
   }
 
   function hideResult() {
@@ -265,20 +290,32 @@
     }
 
     resultCard.hidden = true;
-    resultTitle.textContent = "";
-    resultText.textContent = "";
-    resultCode.textContent = "";
-    resultHint.textContent = "";
+    document.body.classList.remove("has-modal");
+
+    if (resultTitle) {
+      resultTitle.textContent = "";
+    }
+    if (resultText) {
+      resultText.textContent = "";
+    }
+    if (resultCode) {
+      resultCode.textContent = "";
+    }
+    if (resultHint) {
+      resultHint.textContent = "";
+    }
   }
 
   async function runSpin() {
-    if (!spinButton || !wheel || state.spinning || prizes.length === 0) {
+    if (!wheel || state.spinning || prizes.length === 0) {
       return;
     }
 
     hideResult();
     updateStatus("La roue tourne...");
-    spinButton.disabled = true;
+    if (spinButton) {
+      spinButton.disabled = true;
+    }
     state.spinning = true;
 
     try {
@@ -299,6 +336,7 @@
 
       state.pendingResult = payload;
       clearReviewReturnWindow();
+      clearWheelAccess();
       const segmentAngle = 360 / prizes.length;
       const current = ((state.rotation % 360) + 360) % 360;
       const targetCenter = payload.prize.index * segmentAngle + segmentAngle / 2;
@@ -312,7 +350,9 @@
       wheel.style.transform = `rotate(${state.rotation}deg)`;
     } catch (error) {
       state.spinning = false;
-      spinButton.disabled = false;
+      if (spinButton) {
+        spinButton.disabled = false;
+      }
       updateStatus(error.message);
     }
   }
@@ -330,49 +370,17 @@
 
         showResult(state.pendingResult);
         updateStatus("Code pret a presenter.");
-        spinButton.disabled = false;
+        if (spinButton) {
+          spinButton.disabled = false;
+        }
         state.spinning = false;
         state.pendingResult = null;
       });
     }
 
-    if (copyButton) {
-      copyButton.addEventListener("click", async () => {
-        const code = resultCode.textContent.trim();
-        if (!code) {
-          return;
-        }
-
-        try {
-          if (navigator.clipboard && window.isSecureContext) {
-            await navigator.clipboard.writeText(code);
-          } else {
-            const helper = document.createElement("input");
-            helper.type = "text";
-            helper.value = code;
-            helper.setAttribute("readonly", "readonly");
-            helper.style.position = "fixed";
-            helper.style.opacity = "0";
-            helper.style.pointerEvents = "none";
-            document.body.appendChild(helper);
-            helper.focus();
-            helper.select();
-            helper.setSelectionRange(0, helper.value.length);
-            const copied = document.execCommand("copy");
-            document.body.removeChild(helper);
-            if (!copied) {
-              throw new Error("copy_failed");
-            }
-          }
-          copyButton.textContent = "Code copie";
-          window.setTimeout(() => {
-            copyButton.textContent = "Copier";
-          }, 1600);
-        } catch (_error) {
-          copyButton.textContent = "Code: " + code;
-        }
-      });
-    }
+    resultCloseButtons.forEach((button) => {
+      button.addEventListener("click", hideResult);
+    });
 
     ratingButtons.forEach((button) => {
       button.addEventListener("click", () => {
@@ -380,6 +388,8 @@
         if (!rating) {
           return;
         }
+
+        setSelectedRating(rating);
 
         if (rating === 5) {
           redirectToGameTest();
@@ -475,4 +485,5 @@
   renderRewards();
   renderWheel();
   bindEvents();
+
 })();

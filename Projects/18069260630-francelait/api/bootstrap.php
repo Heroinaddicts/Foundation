@@ -73,7 +73,37 @@ function load_state_unlocked(): array
         return $state;
     }
 
-    return $decoded;
+    return sync_state_prizes($decoded);
+}
+
+function sync_state_prizes(array $state): array
+{
+    if (!isset($state['prizes']) || !is_array($state['prizes'])) {
+        $state['prizes'] = [];
+    }
+
+    foreach (app_config()['prizes'] as $prize) {
+        $prizeId = $prize['id'];
+        $current = $state['prizes'][$prizeId] ?? null;
+
+        if (!is_array($current)) {
+            $state['prizes'][$prizeId] = [
+                'remaining' => $prize['stock'],
+                'claimed' => 0,
+            ];
+            continue;
+        }
+
+        if (!array_key_exists('remaining', $current)) {
+            $state['prizes'][$prizeId]['remaining'] = $prize['stock'];
+        }
+
+        if (!array_key_exists('claimed', $current)) {
+            $state['prizes'][$prizeId]['claimed'] = 0;
+        }
+    }
+
+    return $state;
 }
 
 function encode_state(array $state): string
