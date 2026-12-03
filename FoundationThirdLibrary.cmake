@@ -1,5 +1,7 @@
 include_guard(GLOBAL)
 
+include("${CMAKE_CURRENT_LIST_DIR}/CMake/FoundationBinDirectory.cmake")
+
 get_filename_component(
     FOUNDATION_ROOT
     "${CMAKE_CURRENT_LIST_DIR}"
@@ -110,22 +112,36 @@ set(
     CACHE STRING
     "Pinned vcpkg commit used by the Foundation solution."
 )
-set(
-    FOUNDATION_DEPS_DIR
-    "${FOUNDATION_ROOT}/../../Bin/Deps"
-    CACHE PATH
+# Remember which paths were computed so a new Bin can move the defaults
+# without replacing independently configured dependency locations.
+function(_foundation_dependency_path name defaultPath legacyDefault description)
+    set(marker "${name}_AUTOMATIC_PATH")
+    set(previousDefault "${legacyDefault}")
+    if(DEFINED CACHE{${marker}})
+        set(previousDefault "$CACHE{${marker}}")
+    endif()
+    if(NOT DEFINED CACHE{${name}} OR "$CACHE{${name}}" STREQUAL "${previousDefault}")
+        set(${name} "${defaultPath}" CACHE PATH "${description}" FORCE)
+        set(${marker} "${defaultPath}" CACHE INTERNAL "Automatic path for ${name}.")
+    else()
+        set(${name} "$CACHE{${name}}" CACHE PATH "${description}")
+        set(${marker} "" CACHE INTERNAL "Automatic path for ${name}.")
+    endif()
+endfunction()
+
+FoundationGetBinDirectory(foundationBinDirectory)
+# Old build trees cached these exact, unnormalized defaults.
+set(legacyDepsDirectory "${FOUNDATION_ROOT}/../../Bin/Deps")
+_foundation_dependency_path(FOUNDATION_DEPS_DIR
+    "${foundationBinDirectory}/Deps" "${legacyDepsDirectory}"
     "Dependency root owned by the Foundation solution."
 )
-set(
-    FOUNDATION_VCPKG_ROOT
-    "${FOUNDATION_DEPS_DIR}/vcpkg"
-    CACHE PATH
+_foundation_dependency_path(FOUNDATION_VCPKG_ROOT
+    "${FOUNDATION_DEPS_DIR}/vcpkg" "${legacyDepsDirectory}/vcpkg"
     "Pinned vcpkg checkout owned by Foundation."
 )
-set(
-    FOUNDATION_VCPKG_BINARY_CACHE
-    "${FOUNDATION_DEPS_DIR}/vcpkg-binary-cache"
-    CACHE PATH
+_foundation_dependency_path(FOUNDATION_VCPKG_BINARY_CACHE
+    "${FOUNDATION_DEPS_DIR}/vcpkg-binary-cache" "${legacyDepsDirectory}/vcpkg-binary-cache"
     "Binary cache used by Foundation vcpkg installs."
 )
 set(

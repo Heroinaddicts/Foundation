@@ -1,6 +1,7 @@
 # Internal source-build entry; SDK consumers include Utils.cmake instead.
 include_guard(DIRECTORY)
 
+include("${CMAKE_CURRENT_LIST_DIR}/CMake/FoundationBinDirectory.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/UtilsApi.cmake")
 
 set(FOUNDATION_JSON_CPP_IMPLEMENTATION_FILES
@@ -40,15 +41,16 @@ if(NOT TARGET FoundationUtils)
         "${FOUNDATION_UTILS_SOURCE_DIR}/FoundationUtils.cpp"
     )
     add_library(Foundation::Utils ALIAS FoundationUtils)
+    FoundationGetBinDirectory(foundation_utils_bin)
     set_target_properties(FoundationUtils PROPERTIES
         EXPORT_NAME Utils
         POSITION_INDEPENDENT_CODE ON
-        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../../Bin/$<0:>"
+        ARCHIVE_OUTPUT_DIRECTORY "${foundation_utils_bin}/$<0:>"
     )
     if(MSVC)
         # A shared archive can be overwritten by a build with a different CRT.
         set_target_properties(FoundationUtils PROPERTIES
-            ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../../Bin/Utils/$<IF:$<BOOL:$<CONFIG>>,$<LOWER_CASE:$<CONFIG>>,release>"
+            ARCHIVE_OUTPUT_DIRECTORY "${foundation_utils_bin}/Utils/$<IF:$<BOOL:$<CONFIG>>,$<LOWER_CASE:$<CONFIG>>,release>"
         )
     endif()
 

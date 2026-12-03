@@ -1,11 +1,12 @@
 include_guard(DIRECTORY)
 
+include("${CMAKE_CURRENT_LIST_DIR}/CMake/FoundationBinDirectory.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/UtilsApi.cmake")
 
 # SDK users link the independently built archive, never its implementation.
 if(NOT TARGET Foundation::Utils)
     add_library(Foundation::Utils STATIC IMPORTED GLOBAL)
-    get_filename_component(foundation_utils_bin "${CMAKE_CURRENT_LIST_DIR}/../../Bin" ABSOLUTE)
+    FoundationGetBinDirectory(foundation_utils_bin)
     set(foundation_utils_archive "${CMAKE_STATIC_LIBRARY_PREFIX}FoundationUtils${CMAKE_STATIC_LIBRARY_SUFFIX}")
     if(MSVC)
         foreach(configuration IN ITEMS ${CMAKE_CONFIGURATION_TYPES} ${CMAKE_BUILD_TYPE})

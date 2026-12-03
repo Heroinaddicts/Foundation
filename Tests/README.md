@@ -23,7 +23,7 @@ budgets, invalid-budget rejection, Update-thread callbacks and TaskGroup dispatc
 ```sh
 c++ -std=c++20 -DFOUNDATION_MACOS -I FoundationApi -I Utils -I Components/Interface \
   Tests/TaskCompletionBudget.cpp Components/Task/TaskManager.cpp \
-  Components/Task/TaskGroup.cpp ../../Bin/libFoundationUtils.a -lpthread -liconv \
+  Components/Task/TaskGroup.cpp Bin/libFoundationUtils.a -lpthread -liconv \
   -o build/TaskCompletionBudget.check
 ./build/TaskCompletionBudget.check
 ```

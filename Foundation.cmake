@@ -1,5 +1,7 @@
 include_guard(GLOBAL)
 
+include("${CMAKE_CURRENT_LIST_DIR}/CMake/FoundationBinDirectory.cmake")
+
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 set(SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}")
@@ -140,7 +142,7 @@ endfunction()
 
 function(FoundationConfigureFoundationTargetOutput targetName outputSubdirectory)
     FoundationRequireFoundationTarget("${targetName}")
-    set(outputDirectory "${FOUNDATION_ROOT}/../../Bin")
+    FoundationGetBinDirectory(outputDirectory)
     if(NOT "${outputSubdirectory}" STREQUAL "")
         string(APPEND outputDirectory "/${outputSubdirectory}")
     endif()
