@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="app_background">#0D2A43</color>
-    <color name="overlay_background">#BF081523</color>
-    <color name="hint_background">#AA10314F</color>
-    <color name="icon_primary">#1D7DFF</color>
-    <color name="icon_secondary">#A7E3FF</color>
-</resources>

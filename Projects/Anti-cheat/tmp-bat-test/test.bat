@@ -1,1 +1,0 @@
-@echo off`r`n"D:\Projects\WxMiniProgram\Projects\Anti-cheat\ProcessKiller\x64\Release\ProcessKiller.exe" --name=test --interval=100`r`necho done>"D:\Projects\WxMiniProgram\Projects\Anti-cheat\tmp-bat-test\done.txt"
