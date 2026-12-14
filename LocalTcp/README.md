@@ -1,0 +1,40 @@
+# 本机有序 TCP 帧通道
+
+`LocalTcp` 面向同一台机器上运行的两个独立进程，只绑定和连接 `127.0.0.1`。独立静态目标只依赖 C++20 和系统套接字。无需启动 Foundation 的模块更新循环，通道也不会创建线程或调用业务回调。
+
+## 接入
+
+在宿主的 CMake 中让 `FOUNDATION_ROOT` 指向 Foundation 目录，把下例的 `Host` 替换成已创建的目标。Windows 系统库由静态目标传递。
+
+```cmake
+include("${FOUNDATION_ROOT}/LocalTcp/LocalTcp.cmake")
+target_link_libraries(Host PRIVATE Foundation::LocalTcp)
+```
+
+包含 [Foundation/LocalTcp.h](include/Foundation/LocalTcp.h)。每个 `Foundation::LocalTcp` 实例从创建到销毁都由同一个线程操作。每轮先调用 `Pump()`，再用 `while (channel.Poll(event))` 取出已有事件。单独调用 `Poll` 不推进网络收发。
+
+1. 服务端调用 `Listen(port, maxPeers)`，最大连接数允许 1 到 32，默认 32。传端口 0 可由系统分配，用 `Port()` 读取实际端口。超过容量的连接会被关闭。
+2. 客户端调用 `Connect(port)`。返回 false 时读取 `LastError()`。返回 true 后等待 `Connected`，异步连接失败会直接收到带错误的 `Disconnected`。
+3. 使用本端事件给出的非零 `Peer` 调用 `Send(peer, bytes)`。它只在当前实例中标识一次连接，两端的编号互不关联。入队成功后可释放输入。发送需要继续调用 `Pump()`，成功入队不承诺对端已收到。
+4. 每个 `Frame` 事件拥有一个完整的 `std::vector<std::uint8_t>`，同一连接的帧按发送顺序到达。下一次成功的 `Poll` 会覆盖传入的事件对象。要延后处理请先移走 `Data`。
+5. `Disconnected` 使该连接编号失效。正常关闭时 `Error` 为空，截断或套接字错误时含原因。客户端可重新 `Connect`，成功后使用新编号。通道不自动重试或重放旧消息。主动 `Disconnect(peer)` 也产生断开事件。调用 `Close()` 则丢弃所有待发数据和事件，释放连接和监听端口。
+
+## 帧边界与背压
+
+- 应用直接交付 0 到 4 MiB 的有效载荷。通道在线路上添加一个大端 32 位无符号长度字段，接收时剥离。长度不含字段自身。超过上限的来帧在分配载荷前触发断开。
+- 每连接待发队列同时限制为 256 帧和 8 MiB 载荷，部分发出的帧在彻底发完前仍占用整帧额度。返回 false 且 `LastError()` 为 `send queue full` 时，保留当前帧，先推进收发再按原顺序重试。避免在调用处立即循环重发。
+- 每实例最多保留 512 个待取事件和 8 MiB 已完成的接收载荷。每个活动连接都为断开事件保留一个槽位，另可暂存一个未收完的帧。接收达到限额时暂停读取，宿主取出事件后再通过 `Pump()` 继续读取。
+- 每轮每个连接在各方向最多处理 256 KiB，循环最多 64 次。单个大帧会分多轮完成。忙连接耗尽事件额度后，下一轮优先服务后续连接。
+
+## Windows ARM64 独立复测
+
+从 Foundation 目录执行。使用空的隔离构建目录，复测后核对路径和占用情况并清理该目录。
+
+```powershell
+$build = Join-Path $PWD ("LocalTcp/.verify-" + [guid]::NewGuid())
+cmake -S LocalTcp -B $build -G "Visual Studio 18 2026" -A ARM64 -DBUILD_TESTING=ON
+cmake --build $build --config Release --parallel 3
+ctest --test-dir $build -C Release --output-on-failure
+```
+
+[独立检查](Tests/LocalTcpChecks.cpp)覆盖隐藏子进程往返、半包与粘包、截断和超长帧、发送和接收队列饱和、断线重连、32 路并发与超限连接。
