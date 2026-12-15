@@ -130,20 +130,59 @@ namespace Foundation {
             const ISftpSession::fSftpUploadProgress& progress = {}) = 0;
     };
 
-    // Optional Windows debug deployment. Borrow via dynamic_cast from the
+    enum class eSftpDebugPlatform : std::uint8_t {
+        Unknown,
+        LinuxAmd64,
+        LinuxArm64
+    };
+
+    // Optional capability on the verified SFTP session. Uses the same Update
+    // thread and single operation slot. False rejects without a callback.
+    // An accepted query completes once, including on Close. The message is
+    // borrowed for the callback. Failure always reports Unknown.
+    class ISftpDebugPlatformSession {
+    public:
+        using fPlatform = std::function<void(
+            ISftpSession*, eSftpTransferError, eSftpDebugPlatform, const std::string&)>;
+
+        virtual ~ISftpDebugPlatformSession() = default;
+
+        // Runs only /usr/bin/uname -sm on the authenticated final endpoint.
+        // Each call performs a fresh query. A successful result applies only
+        // to this connection. Query again on a new upload connection.
+        virtual bool QueryDebugPlatform(const fPlatform& complete) = 0;
+    };
+
+    // Optional debug deployment. Borrow via dynamic_cast from the
     // ISftpSession returned by ConnectSftpVerified. Uses the same Update
     // thread, SSH route and operation slot as Publish. No general command API.
     class ISftpDebugSession {
     public:
         inline static constexpr char LauncherPath[] = "GameSproutDebugHost.exe";
+        inline static constexpr char LinuxLauncherPath[] = "GameSproutDebugHost";
         using fLauncherLine = std::function<void(ISftpSession*, const std::string&)>;
         using fLauncherExit = std::function<void(
             ISftpSession*, eSftpTransferError, int, const std::string&)>;
 
         virtual ~ISftpDebugSession() = default;
 
-        // Absolute /C:/.../gs-play-<UUID> destination (optional trailing slash).
-        // The manifest must include LauncherPath at its root. Only a successful
+        // Absolute /C:/.../gs-play-<UUID> on Windows, /.../gs-play-<UUID> on
+        // Linux (one optional trailing slash). Windows expects LauncherPath.
+        // Linux requires a successful QueryDebugPlatform on this same session,
+        // LinuxLauncherPath and Package/GameSproutServer (both 0700). Other
+        // Linux files use 0600, directories 0700. Linux x64 may borrow
+        // verified content from a private .gamesprout-cache beside the
+        // destination. Progress counts acknowledged upload bytes and the
+        // current transfer total, excluding confirmed cache hits. As Linux
+        // scanning, verification and borrowing advance, time-throttled reports
+        // can repeat unchanged values, even (0,0). Waiting alone does not
+        // produce reports. The total may fall as hits are found and may rise
+        // after a concurrent cache claim, even after a prior 100% report.
+        // With a progress callback, every successful publish reports a final
+        // (N,N) before completion, including (0,0) on a full hit. The success
+        // callback reports the same N. Compare against the latest total, not
+        // the manifest size. Only completion confirms the rename. Failed or
+        // cancelled transfers need not reach their last total. Only a successful
         // temporary publish grants a launch/cleanup association on this session.
         // While owned, other SFTP operations are rejected. Explicit cleanup
         // reports its outcome. Close without one attempts best-effort rollback.
@@ -166,7 +205,9 @@ namespace Foundation {
         // the remote process exited. Wait for the exit callback before cleanup.
         virtual bool CancelLauncher() = 0;
         // Only recorded entries, never a caller-supplied path or ordinary
-        // Publish result. Completion reports zero bytes and any residual path.
+        // Publish result. Verified Linux payloads can return to private cache
+        // slots. Completion reports zero bytes and any residual path (cache=
+        // is also supplied when a cache move cannot be confirmed).
         virtual bool CleanupTemporary(const ISftpSession::fSftpUploadComplete& complete) = 0;
     };
 

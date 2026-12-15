@@ -20,6 +20,16 @@ int main() {
         Check(AllowedDirectory("/D:/gs-play-0123456789abcdef0123456789ABCDEF"), "compact UUID");
         Check(Command(root) == "\"C:\\Users\\xxx\\有 空格\\" + leaf +
             "\\GameSproutDebugHost.exe\"", "quoted fixed executable");
+        const auto posix = "/a/有 空格/" + leaf;
+        Check(AllowedDirectory(posix) && !WindowsDrive(posix), "valid Linux path");
+        Check(Command(posix) == "'" + posix + "/GameSproutDebugHost'", "fixed Linux executable");
+        Check(WindowsDrive(root) && !AllowedDirectory("//server/" + leaf), "path kind");
+        Check(Platform("Linux x86_64\n") == eSftpDebugPlatform::LinuxAmd64 &&
+            Platform("Linux aarch64\n") == eSftpDebugPlatform::LinuxArm64, "Linux architectures");
+        for (const auto* output : {"", "Linux armv7l\n", "Darwin arm64\n", "Linux x86_64\nextra\n",
+            "Linux x86_64 \n", " Linux aarch64\n", "Linux x86_64\n\n"}) {
+            Check(Platform(output) == eSftpDebugPlatform::Unknown, "unexpected platform response");
+        }
         for (const auto* path : {"/C:/", "/C:/bad/gs-play-42", "C:/test", "relative", "/not-windows",
             "/C:/gs-play-12345678-1234-1234-1234-123456789abz"}) {
             Check(!AllowedDirectory(path), "invalid path accepted");
@@ -28,6 +38,7 @@ int main() {
             "A:stream", "a&b", "%HOME%", "a|b", "a!b", "a^b", "a>b", "a<b", "a;b", "a\x60", "a$b",
             "a\"b", "a'b", "(abc)", "a\tb", "a\nb", "a\rb", "a?b", "a*b"}) {
             Check(!AllowedDirectory(std::string("/C:/") + part + "/" + leaf), "invalid component accepted");
+            Check(Command(std::string("/tmp/") + part + "/" + leaf).empty(), "unsafe Linux path accepted");
         }
         Check(!AllowedDirectory(std::string("/C:/a\0b/", 8) + leaf), "NUL accepted");
         Check(!AllowedRelative("a/../b") && !AllowedRelative("COM1/x") &&

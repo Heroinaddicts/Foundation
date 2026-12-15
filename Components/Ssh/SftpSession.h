@@ -8,8 +8,10 @@
 
 namespace Foundation {
     class SshRoute;
+    class LinuxHashBatch;
 
-    class SftpSession final : public ISftpSession, public ISftpPublishSession, public ISftpDebugSession {
+    class SftpSession final : public ISftpSession, public ISftpPublishSession, public ISftpDebugSession,
+                              public ISftpDebugPlatformSession {
     public:
         SftpSession(
             const SshConnectOptions& options,
@@ -38,6 +40,7 @@ namespace Foundation {
         bool PublishTemporary(
             std::string destination, std::vector<SftpPublishFile> files,
             const fSftpUploadComplete& complete, const fSftpUploadProgress& progress) override;
+        bool QueryDebugPlatform(const fPlatform& complete) override;
         bool StartLauncher(const fLauncherLine& line, const fLauncherExit& exited) override;
         bool SendLauncherLine(std::string line) override;
         bool CancelLauncher() override;
@@ -103,10 +106,21 @@ namespace Foundation {
             std::string Path;
             std::uint64_t Size = 0;
             std::string Hash; // empty only for directories
+            unsigned long Mode = 0;
+            std::string Cache;
         };
         enum class Inspection { Wait, More, Safe, Missing, Unsafe };
         Inspection Inspect(const std::string& path, std::size_t& cursor,
-            bool directory, bool parentsOnly, const std::uint64_t* expectedSize = nullptr);
+            bool directory, bool parentsOnly, const std::uint64_t* expectedSize = nullptr,
+            unsigned long expectedMode = 0);
+        Inspection VerifyBatch(LinuxHashBatch& batch, bool& waiting);
+        struct CacheReturn {
+            enum class Step { Check, Move, Confirm };
+            Step Stage = Step::Check;
+            std::size_t Cursor = 0;
+        };
+        enum class CacheResult { Wait, More, Moved, Occupied, Failed };
+        CacheResult ReturnCache(CacheReturn& operation, const std::string& source, const OwnedEntry& entry);
         struct DebugOperation;
         bool DriveDebug(std::size_t& acknowledgedBytes);
         void EndDebug(eSftpTransferError error, std::string message, int status = -1);
@@ -124,7 +138,7 @@ namespace Foundation {
         void OnConnectTimeout();
         void DriveStateMachine();
         void NotifyEvent(eSftpSessionEvent event);
-        void NotifyUploadProgress(bool force = false);
+        void NotifyUploadProgress(bool force = false, bool cacheAdvanced = false);
         void CompleteConnect(
             bool success,
             eSshConnectError error,
@@ -154,6 +168,8 @@ namespace Foundation {
         ISshApi::fSftpConnect _ConnectCallback;
         std::optional<std::string> _Confirmation;
         const bool _Verified;
+        // Update-thread only. Never carried between authenticated routes.
+        eSftpDebugPlatform _Platform = eSftpDebugPlatform::Unknown;
         std::vector<OwnedEntry> _Temporary;
         DebugOperation* _Debug = nullptr;
         bool _LauncherUsed = false;
@@ -167,6 +183,7 @@ namespace Foundation {
         std::uint64_t _UploadTotal = 0;
         std::uint64_t _UploadOffset = 0;
         std::uint64_t _LastUploadProgressOffset = 0;
+        std::uint64_t _LastUploadProgressTotal = 0;
         std::chrono::steady_clock::time_point _LastUploadProgressTime;
         SshRoute* _Route = nullptr;
         LIBSSH2_SFTP* _Sftp = nullptr;

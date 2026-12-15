@@ -34,12 +34,24 @@ namespace Foundation::SshDebugPolicy {
         }
     }
 
+    inline bool WindowsDrive(std::string_view path) {
+        return path.size() >= 4 && path.front() == '/' && Letter(path[1]) && path.substr(2, 2) == ":/";
+    }
+
+    inline constexpr char QueryCommand[] = "/usr/bin/uname -sm";
+    inline constexpr char LinuxServer[] = "Package/GameSproutServer";
+
+    inline eSftpDebugPlatform Platform(std::string_view output) {
+        if (output == "Linux x86_64\n") return eSftpDebugPlatform::LinuxAmd64;
+        if (output == "Linux aarch64\n") return eSftpDebugPlatform::LinuxArm64;
+        return eSftpDebugPlatform::Unknown;
+    }
+
     inline bool AllowedDirectory(std::string_view path) {
-        if (path.size() < 4 || path.front() != '/' || !Letter(path[1]) || path.substr(2, 2) != ":/")
-            return false;
-        path.remove_prefix(4);
+        if (!path.starts_with('/')) return false;
+        path.remove_prefix(WindowsDrive(path) ? 4 : 1);
         if (!AllowedRelative(path)) return false;
-        // The only text entering exec is a quoted drive path. Admit ASCII
+        // The only variable text entering exec is a quoted path. Admit ASCII
         // letters/digits, four separators and Han ideographs, never shell syntax.
         for (std::size_t i = 0; i < path.size();) {
             const unsigned char c = path[i++];
@@ -71,6 +83,8 @@ namespace Foundation::SshDebugPolicy {
 
     inline std::string Command(std::string_view path) {
         if (!AllowedDirectory(path)) return {};
+        if (!WindowsDrive(path))
+            return "'" + std::string(path) + '/' + ISftpDebugSession::LinuxLauncherPath + "'";
         std::string command = "\"" + std::string(path.substr(1));
         std::replace(command.begin(), command.end(), '/', '\\');
         command += '\\';

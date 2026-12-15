@@ -410,7 +410,7 @@ namespace Foundation {
         }
     }
 
-    void SftpSession::NotifyUploadProgress(const bool force) {
+    void SftpSession::NotifyUploadProgress(const bool force, const bool cacheAdvanced) {
         if (!_UploadProgressCallback) {
             return;
         }
@@ -418,22 +418,24 @@ namespace Foundation {
         const auto now = std::chrono::steady_clock::now();
         const std::uint64_t totalBytes = _UploadTotal;
         const bool completed = _UploadOffset >= totalBytes;
-        if (_UploadProgressReported
-            && _LastUploadProgressOffset == _UploadOffset
-            && (force || completed)) {
-            return;
+        const bool intervalElapsed = now - _LastUploadProgressTime >= s_ProgressTimeInterval;
+        if (cacheAdvanced) {
+            // Real work may not involve a write. Even 0/0 can repeat, but
+            // never faster than the time throttle for these notifications.
+            if (!intervalElapsed) return;
         }
-        const std::size_t bytesSinceLastProgress =
-            _UploadOffset - _LastUploadProgressOffset;
-        if (!force
-            && !completed
-            && bytesSinceLastProgress < s_ProgressByteInterval
-            && now - _LastUploadProgressTime < s_ProgressTimeInterval) {
-            return;
+        else {
+            if (_UploadProgressReported
+                && _LastUploadProgressOffset == _UploadOffset
+                && _LastUploadProgressTotal == totalBytes
+                && (force || completed)) return;
+            if (!force && !completed && !intervalElapsed
+                && _UploadOffset - _LastUploadProgressOffset < s_ProgressByteInterval) return;
         }
 
         const fSftpUploadProgress callback = _UploadProgressCallback;
         _LastUploadProgressOffset = _UploadOffset;
+        _LastUploadProgressTotal = totalBytes;
         _LastUploadProgressTime = now;
         _UploadProgressReported = true;
         try {
@@ -482,6 +484,7 @@ namespace Foundation {
         _UploadTotal = 0;
         _UploadOffset = 0;
         _LastUploadProgressOffset = 0;
+        _LastUploadProgressTotal = 0;
         _LastUploadProgressTime = {};
         _UploadProgressReported = false;
         _UploadActive = false;
