@@ -112,7 +112,12 @@ namespace Foundation {
             return;
         }
         const char* const bytes = static_cast<const char*>(data);
-        _SendBuffer.insert(_SendBuffer.end(), bytes, bytes + size);
+        if (!_Writes.Append(bytes, static_cast<std::size_t>(size))) {
+            // ITcpPipe has no retry result. Never silently discard part of
+            // an ordered byte stream while reporting a live connection.
+            Disconnect(true, true);
+            return;
+        }
         Drive();
     }
 
@@ -233,14 +238,14 @@ namespace Foundation {
     }
 
     bool SshTcpTunnel::FlushWrites() {
-        while (_State == eTunnelState::Connected
-            && _Channel
-            && _SendOffset < _SendBuffer.size()) {
+        while (_State == eTunnelState::Connected && _Channel) {
+            const auto bytes = _Writes.Front();
+            if (bytes.empty()) break;
             const ssize_t result = libssh2_channel_write_ex(
                 _Channel,
                 0,
-                _SendBuffer.data() + _SendOffset,
-                _SendBuffer.size() - _SendOffset);
+                bytes.data(),
+                bytes.size());
             if (result == LIBSSH2_ERROR_EAGAIN || result == 0) {
                 _Route->HandleWouldBlock();
                 return false;
@@ -249,12 +254,8 @@ namespace Foundation {
                 Disconnect(true, true);
                 return false;
             }
-            _SendOffset += static_cast<std::size_t>(result);
+            _Writes.Consume(static_cast<std::size_t>(result));
             _Route->NotifyProgress();
-        }
-        if (_SendOffset == _SendBuffer.size()) {
-            _SendBuffer.clear();
-            _SendOffset = 0;
         }
         return _State == eTunnelState::Connected;
     }
@@ -348,6 +349,8 @@ namespace Foundation {
             Disconnect(true, true);
             return false;
         }
+        // There may be more buffered SSH data without another TCP event.
+        _Route->RequestActivity();
         return true;
     }
 

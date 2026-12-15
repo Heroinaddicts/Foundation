@@ -2,6 +2,7 @@
 #define SSH_TCP_TUNNEL_H
 
 #include "Header.h"
+#include "TunnelWriteQueue.h"
 
 namespace Foundation {
     class SshRoute;
@@ -56,8 +57,7 @@ namespace Foundation {
         ITcpSession* _Session = nullptr;
         SshRoute* _Route = nullptr;
         LIBSSH2_CHANNEL* _Channel = nullptr;
-        std::vector<char> _SendBuffer;
-        std::size_t _SendOffset = 0;
+        TunnelWriteQueue _Writes;
         std::vector<char> _ReceiveBuffer;
         std::size_t _ReceiveOffset = 0;
         eTunnelState _State = eTunnelState::Created;
