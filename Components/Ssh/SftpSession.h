@@ -4,15 +4,17 @@
 #include "Header.h"
 
 #include <chrono>
+#include <string_view>
 
 namespace Foundation {
     class SshRoute;
 
-    class SftpSession final : public ISftpSession {
+    class SftpSession final : public ISftpSession, public ISftpPublishSession, public ISftpDebugSession {
     public:
         SftpSession(
             const SshConnectOptions& options,
-            const ISshApi::fSftpConnect& connectCallback);
+            const ISshApi::fSftpConnect& connectCallback,
+            std::optional<std::string> confirmation = std::nullopt);
         ~SftpSession() override;
 
         SftpSession(const SftpSession&) = delete;
@@ -28,7 +30,22 @@ namespace Foundation {
             SftpUploadRequest request,
             const fSftpUploadComplete& callback,
             const fSftpUploadProgress& progressCallback) override;
+        bool Publish(
+            std::string destination,
+            std::vector<SftpPublishFile> files,
+            const fSftpUploadComplete& complete,
+            const fSftpUploadProgress& progress) override;
+        bool PublishTemporary(
+            std::string destination, std::vector<SftpPublishFile> files,
+            const fSftpUploadComplete& complete, const fSftpUploadProgress& progress) override;
+        bool StartLauncher(const fLauncherLine& line, const fLauncherExit& exited) override;
+        bool SendLauncherLine(std::string line) override;
+        bool CancelLauncher() override;
+        bool CleanupTemporary(const fSftpUploadComplete& complete) override;
         void Close() override;
+        bool ListDirectories(std::string path, const fSftpDirectoryComplete& callback) override;
+        bool MakeDirectory(std::string path, const fSftpDirectoryComplete& callback) override;
+        bool CheckDirectory(std::string path, const fSftpDirectoryComplete& callback) override;
 
     private:
         enum class eSftpState {
@@ -38,10 +55,66 @@ namespace Foundation {
             OpeningRemoteFile,
             WritingRemoteFile,
             ClosingRemoteFile,
+            Directory,
+            Publishing,
+            Debug,
             Closing,
             Closed,
             Failed
         };
+
+        enum class eDirectoryStage {
+            OpenList, ReadList, StatEntry, CloseList,
+            Create, Check, OpenProbe, WriteProbe, CloseProbe, RemoveProbe, Capacity
+        };
+
+        // Owned by the Update thread. Keep request parameters stable while
+        // libssh2 is waiting for a packet and throughout asynchronous cleanup.
+        struct DirectoryOperation {
+            eDirectoryStage _Stage = eDirectoryStage::Check;
+            std::string _Path;
+            std::string _Entry;
+            std::string _Probe;
+            SftpDirectoryResult _Result;
+            fSftpDirectoryComplete _Callback;
+            eSftpTransferError _Error = eSftpTransferError::None;
+            std::string _Message;
+            bool _Closing = false;
+        };
+
+        bool BeginDirectory(
+            eDirectoryStage stage, std::string path, const fSftpDirectoryComplete& callback);
+        bool DriveDirectory();
+        bool DeferCloseForProbe();
+        void FinishDirectory();
+        void CompleteDirectory(eSftpTransferError error, const std::string& message);
+        void RecordDirectoryError(eSftpTransferError error, const std::string& message);
+        static bool ValidPath(std::string_view text);
+        static std::string TemporaryPath(const std::string& path, const char* prefix);
+
+        struct PublishOperation;
+        bool BeginPublish(
+            std::string destination, std::vector<SftpPublishFile> files,
+            const fSftpUploadComplete& complete, const fSftpUploadProgress& progress, bool temporary);
+        bool DrivePublish(std::size_t& acknowledgedBytes);
+        void CancelPublish();
+        void AbandonPublish(eSftpTransferError error);
+        struct OwnedEntry {
+            std::string Path;
+            std::uint64_t Size = 0;
+            std::string Hash; // empty only for directories
+        };
+        enum class Inspection { Wait, More, Safe, Missing, Unsafe };
+        Inspection Inspect(const std::string& path, std::size_t& cursor,
+            bool directory, bool parentsOnly, const std::uint64_t* expectedSize = nullptr);
+        struct DebugOperation;
+        bool DriveDebug(std::size_t& acknowledgedBytes);
+        void EndDebug(eSftpTransferError error, std::string message, int status = -1);
+        void AbandonDebug(eSftpTransferError error);
+        void CloseDebug();
+        bool BeginCleanup(bool closing, bool rollback, const fSftpUploadComplete& complete);
+        void RollbackCommitted();
+        void CloseTransport();
 
         void OnRouteConnected(
             bool succeed,
@@ -79,12 +152,21 @@ namespace Foundation {
 
         SshConnectOptions _Options;
         ISshApi::fSftpConnect _ConnectCallback;
+        std::optional<std::string> _Confirmation;
+        const bool _Verified;
+        std::vector<OwnedEntry> _Temporary;
+        DebugOperation* _Debug = nullptr;
+        bool _LauncherUsed = false;
+        bool _CleanupAttempted = false;
         std::array<std::vector<fSftpSessionEvent>, s_EventCount> _Events;
+        DirectoryOperation _Directory;
+        PublishOperation* _Publish = nullptr;
         SftpUploadRequest _UploadRequest;
         fSftpUploadComplete _UploadCallback;
         fSftpUploadProgress _UploadProgressCallback;
-        std::size_t _UploadOffset = 0;
-        std::size_t _LastUploadProgressOffset = 0;
+        std::uint64_t _UploadTotal = 0;
+        std::uint64_t _UploadOffset = 0;
+        std::uint64_t _LastUploadProgressOffset = 0;
         std::chrono::steady_clock::time_point _LastUploadProgressTime;
         SshRoute* _Route = nullptr;
         LIBSSH2_SFTP* _Sftp = nullptr;

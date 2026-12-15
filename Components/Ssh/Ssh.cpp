@@ -7,7 +7,9 @@
 
 #include <libssh2.h>
 
+#include <algorithm>
 #include <new>
+#include <utility>
 
 namespace Foundation {
     Ssh::~Ssh() {
@@ -48,6 +50,9 @@ namespace Foundation {
             return;
         }
 
+        // Cancellation callbacks may attempt to connect again. Do not let
+        // them mutate the owning vectors while they are being drained.
+        _Launched = false;
         for (SshSession * session : _Sessions) {
             session->Close();
         }
@@ -74,7 +79,6 @@ namespace Foundation {
         libssh2_exit();
         _NetApi = nullptr;
         _TimerApi = nullptr;
-        _Launched = false;
         _Initialized = false;
     }
 
@@ -121,6 +125,34 @@ namespace Foundation {
     void Ssh::ConnectSftp(
         const SshConnectOptions& options,
         const fSftpConnect& callback) {
+        StartSftp(options, callback, std::nullopt);
+    }
+
+    void Ssh::ConnectSftpVerified(
+        const SshConnectOptions& options,
+        const std::string& confirmedHostKey,
+        const fSftpConnect& callback) {
+        const auto strict = [](const SshEndpointOptions& endpoint) {
+            return endpoint._HostKeyPolicy == eSshHostKeyPolicy::Strict
+                && endpoint._Host.find_first_of(" \r\n\t,[]") == std::string::npos
+                && endpoint._Host.find('\0') == std::string::npos
+                && endpoint._KnownHostsPath.find('\0') == std::string::npos;
+        };
+        if (!strict(options._Target)
+            || !std::all_of(options._JumpHosts.begin(), options._JumpHosts.end(), strict)) {
+            if (callback) {
+                callback(false, nullptr, eSshConnectError::InvalidOptions,
+                    "Verified SFTP requires valid host names and strict checking at every hop.");
+            }
+            return;
+        }
+        StartSftp(options, callback, confirmedHostKey);
+    }
+
+    void Ssh::StartSftp(
+        const SshConnectOptions& options,
+        const fSftpConnect& callback,
+        std::optional<std::string> confirmation) {
         std::string errorMessage;
         if (!_Launched
             || !_NetApi
@@ -137,7 +169,7 @@ namespace Foundation {
         }
 
         SftpSession* session =
-            new (std::nothrow) SftpSession(options, callback);
+            new (std::nothrow) SftpSession(options, callback, std::move(confirmation));
         if (!session) {
             if (callback) {
                 callback(

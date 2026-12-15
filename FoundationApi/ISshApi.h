@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -15,13 +16,31 @@ namespace Foundation {
         WriteFailed,
         CloseFailed,
         Cancelled,
-        ConnectionClosed
+        ConnectionClosed,
+        StatFailed,
+        NotDirectory,
+        ReadFailed,
+        CreateFailed,
+        CleanupFailed,
+        NotFound,
+        PermissionDenied
     };
 
     struct SftpUploadRequest {
         std::string _RemotePath;
         std::vector<std::uint8_t> _Content;
         std::uint32_t _Permissions = 0644;
+    };
+
+    struct SftpDirectoryResult {
+        // ListDirectories returns immediate UTF-8 directory names only,
+        // excluding "." and "..", files and symbolic links.
+        std::vector<std::string> _Directories;
+        bool _Exists = false;
+        // CheckDirectory sets these after verifying the remote directory.
+        // Space is optional even when the write probe succeeds.
+        bool _Writable = false;
+        std::optional<std::uint64_t> _AvailableBytes;
     };
 
     class ISftpSession {
@@ -42,6 +61,12 @@ namespace Foundation {
             eSftpTransferError,
             std::uint64_t,
             const std::string&)>;
+        using fSftpDirectoryComplete = std::function<void(
+            ISftpSession* const,
+            bool,
+            eSftpTransferError,
+            const SftpDirectoryResult&,
+            const std::string&)>;
 
         virtual ~ISftpSession() {}
 
@@ -52,15 +77,97 @@ namespace Foundation {
             eSftpSessionEvent event,
             const fSftpSessionEvent& callback) = 0;
 
-        // The request is moved into the session. At most one upload may be
-        // active. A true return value means the asynchronous upload was
-        // accepted; completion is reported exactly once through callback.
+        // Call on the Update thread. Upload and directory operations share a
+        // single slot. False means rejected (busy, closed or invalid arguments)
+        // with no callback. Accepted operations complete exactly once, even on
+        // Close. The result and message are borrowed only during the callback.
         virtual bool Upload(
             SftpUploadRequest request,
             const fSftpUploadComplete& callback,
             const fSftpUploadProgress& progressCallback = {}) = 0;
 
         virtual void Close() = 0;
+
+        // Paths are UTF-8, relative to the SFTP working directory or absolute.
+        // MakeDirectory creates just the final component (mode 0755).
+        // CheckDirectory requires an existing directory and exclusively
+        // creates, writes, closes and removes a temporary file there.
+        virtual bool ListDirectories(
+            std::string path,
+            const fSftpDirectoryComplete& callback) = 0;
+        virtual bool MakeDirectory(
+            std::string path,
+            const fSftpDirectoryComplete& callback) = 0;
+        virtual bool CheckDirectory(
+            std::string path,
+            const fSftpDirectoryComplete& callback) = 0;
+    };
+
+    struct SftpPublishFile {
+        std::string _LocalPath;    // Absolute UTF-8 path to a regular file.
+        std::string _RelativePath; // UTF-8, '/' separated, relative to destination.
+        std::uint64_t _Size = 0;
+        std::string _Sha256;       // 64 lowercase hexadecimal digits.
+    };
+
+    // Optional extension borrowed via dynamic_cast from ISftpSession*. Same
+    // Update thread, single operation slot and callback rules as Upload.
+    class ISftpPublishSession {
+    public:
+        virtual ~ISftpPublishSession() = default;
+
+        // Publish in the supplied order under an exclusive staging directory
+        // beside the absolute destination. The parent must exist. No existing
+        // destination is replaced. Progress counts total acknowledged bytes.
+        // Close cancels before commit. Once the rename has been sent, its
+        // result decides success. An unconfirmed rollback/rename reports
+        // CleanupFailed. The detail includes UTF-8 lines staging=<path>
+        // and/or destination=<path>, plus entry=<path> when known.
+        virtual bool Publish(
+            std::string destination,
+            std::vector<SftpPublishFile> files,
+            const ISftpSession::fSftpUploadComplete& complete,
+            const ISftpSession::fSftpUploadProgress& progress = {}) = 0;
+    };
+
+    // Optional Windows debug deployment. Borrow via dynamic_cast from the
+    // ISftpSession returned by ConnectSftpVerified. Uses the same Update
+    // thread, SSH route and operation slot as Publish. No general command API.
+    class ISftpDebugSession {
+    public:
+        inline static constexpr char LauncherPath[] = "GameSproutDebugHost.exe";
+        using fLauncherLine = std::function<void(ISftpSession*, const std::string&)>;
+        using fLauncherExit = std::function<void(
+            ISftpSession*, eSftpTransferError, int, const std::string&)>;
+
+        virtual ~ISftpDebugSession() = default;
+
+        // Absolute /C:/.../gs-play-<UUID> destination (optional trailing slash).
+        // The manifest must include LauncherPath at its root. Only a successful
+        // temporary publish grants a launch/cleanup association on this session.
+        // While owned, other SFTP operations are rejected. Explicit cleanup
+        // reports its outcome. Close without one attempts best-effort rollback.
+        virtual bool PublishTemporary(
+            std::string destination,
+            std::vector<SftpPublishFile> files,
+            const ISftpSession::fSftpUploadComplete& complete,
+            const ISftpSession::fSftpUploadProgress& progress = {}) = 0;
+
+        // Single launch, no terminal or arguments. False rejects without a
+        // callback. True delivers one exit callback, including on Close.
+        // Lines are borrowed UTF-8 without CR/LF. A normal channel close reports
+        // None and the SSH exit status (including nonzero). -1 on failure.
+        virtual bool StartLauncher(const fLauncherLine& line, const fLauncherExit& exited) = 0;
+        // Accepted from StartLauncher until cancellation/EOF. False for an
+        // invalid line, a full queue or no active launch. Adds LF on the wire.
+        // Limit 32 KiB per line, 64 KiB including LF and 256 pending lines.
+        virtual bool SendLauncherLine(std::string line) = 0;
+        // Asynchronous cancellation. Closing stdin/channel is not proof that
+        // the remote process exited. Wait for the exit callback before cleanup.
+        virtual bool CancelLauncher() = 0;
+        // Only recorded entries, never a caller-supplied path or ordinary
+        // Publish result. Completion reports zero bytes and any residual path.
+        virtual bool CleanupTemporary(const ISftpSession::fSftpUploadComplete& complete) = 0;
     };
 
     enum class eSshAuthType : std::uint8_t {
@@ -85,7 +192,8 @@ namespace Foundation {
         ChannelFailed,
         Cancelled,
         InternalError,
-        Timeout
+        Timeout,
+        HostKeyUnknown
     };
 
     struct SshEndpointOptions {
@@ -125,6 +233,8 @@ namespace Foundation {
         std::string _DestinationHost = "127.0.0.1";
         std::uint16_t _DestinationPort = 0;
 
+        // Queuing more than 8 MiB not yet accepted by the SSH channel disconnects
+        // the tunnel. ITcpPipe::Send cannot signal retry or partial acceptance.
         // Maximum bytes retained while the consumer reports zero or partial
         // consumption. Reaching this limit without progress closes the tunnel.
         int _ReceiveBufferSize = 64 * 1024;
@@ -183,6 +293,25 @@ namespace Foundation {
         virtual bool LaunchTcpTunnel(
             ITcpSession* session,
             const SshTcpTunnelOptions& options) = 0;
+    };
+
+    // Discover via dynamic_cast from ISshApi*. This extension also indicates
+    // that the returned sessions implement the directory operations.
+    class ISftpVerifiedApi {
+    public:
+        virtual ~ISftpVerifiedApi() = default;
+
+        // Strict at every hop. Initially pass an empty confirmation. On
+        // HostKeyUnknown the message is "<index> SHA256:<unpadded base64>",
+        // where jumps are zero-based and the target follows the last jump.
+        // After explicit verification, retry the SAME endpoint chain with
+        // that exact string. Only an unknown matching key may be saved to
+        // the endpoint's known-hosts file. A changed key is always rejected.
+        // AuthenticationFailed also prefixes its message with "<index> ".
+        virtual void ConnectSftpVerified(
+            const SshConnectOptions& options,
+            const std::string& confirmedHostKey,
+            const ISshApi::fSftpConnect& callback) = 0;
     };
 }
 

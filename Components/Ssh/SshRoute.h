@@ -19,7 +19,8 @@ namespace Foundation {
             fConnect connectCallback,
             fActivity activityCallback,
             fTimeout timeoutCallback,
-            fDisconnected disconnectedCallback);
+            fDisconnected disconnectedCallback,
+            std::optional<std::string> confirmation = std::nullopt);
         ~SshRoute() override;
 
         SshRoute(const SshRoute&) = delete;
@@ -28,6 +29,7 @@ namespace Foundation {
         bool Start(INetApi* netApi, ITimerApi* timerApi);
         LIBSSH2_SESSION* TargetSession() const;
         void CompleteConnectionSetup();
+        void StartCleanupTimeout(fTimeout timeout);
         void HandleWouldBlock();
         void NotifyProgress();
         void RequestActivity();
@@ -90,7 +92,7 @@ namespace Foundation {
 
         bool InitializeConnection(Connection& connection);
         void Drive();
-        bool VerifyHostKey(const Connection& connection) const;
+        eSshConnectError VerifyHostKey(const Connection& connection, std::string& message) const;
         int GetKnownHostKeyMask(int hostKeyType) const;
         ssize_t Receive(Connection& connection, void* buffer, std::size_t length);
         ssize_t Send(Connection& connection, const void* buffer, std::size_t length);
@@ -123,6 +125,7 @@ namespace Foundation {
         fActivity _ActivityCallback;
         fTimeout _TimeoutCallback;
         fDisconnected _DisconnectedCallback;
+        std::optional<std::string> _Confirmation;
         std::vector<char> _ReceiveBuffer;
         std::size_t _ReceiveOffset = 0;
         std::size_t _CurrentConnectionIndex = 0;

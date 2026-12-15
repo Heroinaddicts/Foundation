@@ -1,9 +1,12 @@
 #include "SshRoute.h"
+#include "SafeSystem.hpp"
+#include "XBase64.hpp"
 
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <utility>
 
@@ -13,12 +16,14 @@ namespace Foundation {
         fConnect connectCallback,
         fActivity activityCallback,
         fTimeout timeoutCallback,
-        fDisconnected disconnectedCallback)
+        fDisconnected disconnectedCallback,
+        std::optional<std::string> confirmation)
         : _Options(std::move(options)),
           _ConnectCallback(std::move(connectCallback)),
           _ActivityCallback(std::move(activityCallback)),
           _TimeoutCallback(std::move(timeoutCallback)),
-          _DisconnectedCallback(std::move(disconnectedCallback)) {
+          _DisconnectedCallback(std::move(disconnectedCallback)),
+          _Confirmation(std::move(confirmation)) {
         _Connections.reserve(_Options._JumpHosts.size() + 1);
         try {
             for (SshEndpointOptions& endpoint : _Options._JumpHosts) {
@@ -117,6 +122,11 @@ namespace Foundation {
         else {
             StopRetryTimer();
         }
+    }
+
+    void SshRoute::StartCleanupTimeout(fTimeout timeout) {
+        _TimeoutCallback = std::move(timeout);
+        StartConnectTimeoutTimer();
     }
 
     void SshRoute::NotifyProgress() {
@@ -388,16 +398,16 @@ namespace Foundation {
                             true);
                         continueDriving = false;
                     }
-                    else if (!VerifyHostKey(connection)) {
-                        Fail(
-                            eSshConnectError::HostKeyRejected,
-                            "SSH host key was rejected for "
-                                + EndpointLabel(_CurrentConnectionIndex) + ".",
-                            true);
-                        continueDriving = false;
-                    }
                     else {
-                        connection._State = eConnectionState::Authenticating;
+                        std::string message;
+                        const auto error = VerifyHostKey(connection, message);
+                        if (error != eSshConnectError::None) {
+                            Fail(error, message, true);
+                            continueDriving = false;
+                        }
+                        else {
+                            connection._State = eConnectionState::Authenticating;
+                        }
                     }
                     break;
                 }
@@ -439,9 +449,8 @@ namespace Foundation {
                             _TransportFailed
                                 ? eSshConnectError::TunnelFailed
                                 : eSshConnectError::AuthenticationFailed,
-                            GetSessionError(
-                                connection,
-                                "SSH authentication failed for "
+                            (_Confirmation ? std::to_string(connection._Index) + " " : "")
+                                + GetSessionError(connection, "SSH authentication failed for "
                                     + EndpointLabel(_CurrentConnectionIndex) + "."),
                             true);
                         continueDriving = false;
@@ -527,94 +536,139 @@ namespace Foundation {
         } while (_DrivePending && _State == eRouteState::Connecting);
     }
 
-    bool SshRoute::VerifyHostKey(const Connection& connection) const {
+    eSshConnectError SshRoute::VerifyHostKey(
+        const Connection& connection,
+        std::string& message) const {
         const SshEndpointOptions& endpoint = connection._Endpoint;
         if (endpoint._HostKeyPolicy == eSshHostKeyPolicy::Insecure) {
-            return true;
+            return eSshConnectError::None;
         }
 
+        const auto reject = [&](const std::string& reason) {
+            message = EndpointLabel(connection._Index) + ": " + reason;
+            return eSshConnectError::HostKeyRejected;
+        };
         std::size_t hostKeyLength = 0;
         int hostKeyType = LIBSSH2_HOSTKEY_TYPE_UNKNOWN;
         const char* const hostKey = libssh2_session_hostkey(
-            connection._Session,
-            &hostKeyLength,
-            &hostKeyType);
+            connection._Session, &hostKeyLength, &hostKeyType);
         const int keyMask = GetKnownHostKeyMask(hostKeyType);
-        if (!hostKey
-            || hostKeyLength == 0
-            || keyMask == LIBSSH2_KNOWNHOST_KEY_UNKNOWN) {
-            return false;
+        if (!hostKey || !hostKeyLength || keyMask == LIBSSH2_KNOWNHOST_KEY_UNKNOWN) {
+            return reject("Unsupported SSH host key.");
         }
 
-        LIBSSH2_KNOWNHOSTS* const knownHosts =
-            libssh2_knownhost_init(connection._Session);
-        if (!knownHosts) {
-            return false;
+        LIBSSH2_KNOWNHOSTS* const records = libssh2_knownhost_init(connection._Session);
+        if (!records) {
+            return reject("Cannot initialize the SSH host key store.");
         }
+        const auto check = [&]() {
+            // Use native filesystem paths so a UTF-8 editor data directory
+            // also works on Windows. Never rewrite unrelated existing records.
+            const auto path = FoundationUtils::SafeSystem::File::PathFromUtf8(endpoint._KnownHostsPath);
+            std::error_code error;
+            const bool exists = std::filesystem::exists(path, error);
+            if (error) {
+                return reject("Cannot access the known-hosts file.");
+            }
+            if (exists) {
+                std::ifstream input(path, std::ios::binary);
+                std::string line;
+                while (std::getline(input, line)) {
+                    if (!line.empty() && line.back() == '\r') {
+                        line.pop_back();
+                    }
+                    if (line.empty() || line.front() == '#') {
+                        continue;
+                    }
+                    if (libssh2_knownhost_readline(records, line.c_str(), line.size(),
+                        LIBSSH2_KNOWNHOST_FILE_OPENSSH) < 0) {
+                        return reject("Cannot parse the known-hosts file.");
+                    }
+                }
+                if (!input.eof() || input.bad()) {
+                    return reject("Cannot read the known-hosts file.");
+                }
+            }
 
-        const bool knownHostsExists = std::filesystem::exists(endpoint._KnownHostsPath);
-        if (knownHostsExists
-            && libssh2_knownhost_readfile(
-                knownHosts,
-                endpoint._KnownHostsPath.c_str(),
-                LIBSSH2_KNOWNHOST_FILE_OPENSSH) < 0) {
-            libssh2_knownhost_free(knownHosts);
-            return false;
-        }
+            const int mask = LIBSSH2_KNOWNHOST_TYPE_PLAIN | LIBSSH2_KNOWNHOST_KEYENC_RAW;
+            const int match = libssh2_knownhost_checkp(records, endpoint._Host.c_str(),
+                endpoint._Port, hostKey, hostKeyLength, mask | keyMask, nullptr);
+            if (match != LIBSSH2_KNOWNHOST_CHECK_MATCH
+                && match != LIBSSH2_KNOWNHOST_CHECK_NOTFOUND) {
+                return reject("SSH host key does not match the known-hosts file.");
+            }
+            if (_Confirmation) {
+                const auto prefix = std::to_string(connection._Index) + " ";
+                if (match == LIBSSH2_KNOWNHOST_CHECK_NOTFOUND
+                    && libssh2_knownhost_checkp(records, endpoint._Host.c_str(),
+                        endpoint._Port, hostKey, hostKeyLength, mask, nullptr)
+                        != LIBSSH2_KNOWNHOST_CHECK_NOTFOUND) {
+                    return reject("A different host key is already recorded for this endpoint.");
+                }
+                const char* const hash = libssh2_hostkey_hash(connection._Session, LIBSSH2_HOSTKEY_HASH_SHA256);
+                if (!hash) {
+                    return reject("The SSH host key fingerprint is unavailable.");
+                }
+                auto fingerprint = FoundationUtils::XBase64::Encode(std::string(hash, 32));
+                fingerprint.pop_back(); // SHA-256 has one base64 padding character.
+                const auto challenge = prefix + "SHA256:" + fingerprint;
+                if (_Confirmation->starts_with(prefix)) {
+                    if (*_Confirmation != challenge) {
+                        return reject("SSH host key changed since confirmation.");
+                    }
+                }
+                else if (match == LIBSSH2_KNOWNHOST_CHECK_NOTFOUND) {
+                    message = challenge;
+                    return eSshConnectError::HostKeyUnknown;
+                }
+            }
+            else if (match != LIBSSH2_KNOWNHOST_CHECK_MATCH
+                && endpoint._HostKeyPolicy != eSshHostKeyPolicy::AcceptNew) {
+                return reject("Unknown SSH host key.");
+            }
+            if (match == LIBSSH2_KNOWNHOST_CHECK_MATCH) {
+                return eSshConnectError::None;
+            }
 
-        const int typeMask = LIBSSH2_KNOWNHOST_TYPE_PLAIN
-            | LIBSSH2_KNOWNHOST_KEYENC_RAW
-            | keyMask;
-        const int checkResult = libssh2_knownhost_checkp(
-            knownHosts,
-            endpoint._Host.c_str(),
-            endpoint._Port,
-            hostKey,
-            hostKeyLength,
-            typeMask,
-            nullptr);
-        if (checkResult == LIBSSH2_KNOWNHOST_CHECK_MATCH) {
-            libssh2_knownhost_free(knownHosts);
-            return true;
+            const std::string name = endpoint._Port == 22
+                ? endpoint._Host
+                : "[" + endpoint._Host + "]:" + std::to_string(endpoint._Port);
+            struct libssh2_knownhost* added = nullptr;
+            std::vector<char> record(hostKeyLength * 2 + name.size() + 256);
+            std::size_t length = 0;
+            if (libssh2_knownhost_addc(records, name.c_str(), nullptr, hostKey,
+                    hostKeyLength, nullptr, 0, mask | keyMask, &added) != 0
+                || libssh2_knownhost_writeline(records, added, record.data(), record.size(),
+                    &length, LIBSSH2_KNOWNHOST_FILE_OPENSSH) != 0) {
+                return reject("Cannot encode the new SSH host key.");
+            }
+            if (!path.parent_path().empty()) {
+                std::filesystem::create_directories(path.parent_path(), error);
+            }
+            if (error) {
+                return reject("Cannot create the known-hosts directory.");
+            }
+            std::ofstream output(path, std::ios::app | std::ios::binary);
+            if (exists) {
+                output.put('\n');
+            }
+            output.write(record.data(), static_cast<std::streamsize>(length));
+            output.close();
+            if (!output) {
+                return reject("Cannot save the new key to the known-hosts file.");
+            }
+            return eSshConnectError::None;
+        };
+        eSshConnectError result;
+        try {
+            result = check();
         }
-        if (checkResult != LIBSSH2_KNOWNHOST_CHECK_NOTFOUND
-            || endpoint._HostKeyPolicy != eSshHostKeyPolicy::AcceptNew) {
-            libssh2_knownhost_free(knownHosts);
-            return false;
+        catch (...) {
+            libssh2_knownhost_free(records);
+            return reject("Cannot process the SSH host key store.");
         }
-
-        const std::filesystem::path knownHostsPath(endpoint._KnownHostsPath);
-        const std::filesystem::path parentPath = knownHostsPath.parent_path();
-        std::error_code fileError;
-        if (!parentPath.empty()) {
-            std::filesystem::create_directories(parentPath, fileError);
-        }
-        if (fileError) {
-            libssh2_knownhost_free(knownHosts);
-            return false;
-        }
-
-        const std::string knownHostName = endpoint._Port == 22
-            ? endpoint._Host
-            : "[" + endpoint._Host + "]:" + std::to_string(endpoint._Port);
-        const int addResult = libssh2_knownhost_addc(
-            knownHosts,
-            knownHostName.c_str(),
-            nullptr,
-            hostKey,
-            hostKeyLength,
-            nullptr,
-            0,
-            typeMask,
-            nullptr);
-        const int writeResult = addResult == 0
-            ? libssh2_knownhost_writefile(
-                knownHosts,
-                endpoint._KnownHostsPath.c_str(),
-                LIBSSH2_KNOWNHOST_FILE_OPENSSH)
-            : -1;
-        libssh2_knownhost_free(knownHosts);
-        return addResult == 0 && writeResult == 0;
+        libssh2_knownhost_free(records);
+        return result;
     }
 
     int SshRoute::GetKnownHostKeyMask(const int hostKeyType) const {

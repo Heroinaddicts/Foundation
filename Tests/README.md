@@ -83,3 +83,47 @@ with a numeric process group ID. Descendants that leave the group are outside
 this lifetime boundary.
 
 `FoundationMacDetachedProcess` runs the independent launch check described above.
+
+### SFTP directory check
+
+`Tests/SftpDirectoryChecks.cpp` uses the public API and an isolated loopback
+SFTP fixture. Build it as a C++20 executable with the Foundation headers
+and link to the matching Foundation runtime. On Windows, run from a VS
+developer prompt in a private build directory alongside the matching DLLs.
+Set `$src` to the Foundation checkout and `$lib` to its import library.
+
+```powershell
+cl /nologo /EHsc /MD /utf-8 /std:c++20 "/I$src/FoundationApi" "/I$src/Utils" "$src/Tests/SftpDirectoryChecks.cpp" $lib
+./SftpDirectoryChecks.exe $port $user $fixtureKey $fixtureKnownHosts $fixtureRoot
+```
+
+Use an ephemeral port on 127.0.0.1, a fixture-only key, and a known-hosts
+file preloaded with the expected key for that port. The fixture maps its
+writable virtual root to `$fixtureRoot`, containing one ordinary file named
+`regular`. Delay the successful exclusive open reply by 50 ms after creating
+the file so the test can cancel during the probe. Stop the fixture and remove
+its private directory after the run.
+
+Exit 0 covers invalid argument rejection, one active operation including
+uploads, a follow-up operation inside a callback, absent and non-directory
+paths, probe cleanup on success and cancellation, and a single disconnect.
+Exit 8 means the test could not observe the pending probe.
+
+### SFTP publish check
+
+Use the same loopback setup with a fresh writable fixture root. The server
+must support LSTAT, exclusive creation, file writes, close, directory
+creation, ordinary rename, unlink and rmdir. No artificial delay is needed.
+
+```powershell
+cl /nologo /EHsc /MD /utf-8 /std:c++20 "/I$src/FoundationApi" "/I$src/Utils" "$src/Tests/SftpPublishChecks.cpp" $lib
+./SftpPublishChecks.exe $port $user $fixtureKey $fixtureKnownHosts $fixtureRoot
+```
+
+Exit 0 verifies rejection of malformed paths and busy sessions, SHA-256
+failure after a partial upload, ordered publication of nested UTF-8 paths
+and an empty file, byte progress and final contents, preservation of an
+existing version and of a directory created during transfer, cancellation
+from a progress callback and cleanup of staging entries. The test creates
+local inputs, a published version and an empty directory in the fixture.
+Stop the fixture and delete its disposable root after the run.

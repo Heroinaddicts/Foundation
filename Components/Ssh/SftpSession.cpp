@@ -9,12 +9,18 @@
 namespace Foundation {
     SftpSession::SftpSession(
         const SshConnectOptions& options,
-        const ISshApi::fSftpConnect& connectCallback)
+        const ISshApi::fSftpConnect& connectCallback,
+        std::optional<std::string> confirmation)
         : _Options(options),
-        _ConnectCallback(connectCallback) {
+        _ConnectCallback(connectCallback),
+        _Confirmation(std::move(confirmation)),
+        _Verified(_Confirmation.has_value()) {
     }
 
     SftpSession::~SftpSession() {
+        _State = eSftpState::Closed;
+        AbandonDebug(eSftpTransferError::Cancelled);
+        AbandonPublish(eSftpTransferError::Cancelled);
         CleanupSftpHandles();
         if (_Route) {
             _Route->Close();
@@ -44,7 +50,8 @@ namespace Foundation {
             },
             [this]() {
                 OnRouteDisconnected();
-            });
+            },
+            std::move(_Confirmation));
         if (!_Route || !_Route->Start(netApi, timerApi)) {
             OnRouteConnected(
                 false,
@@ -76,12 +83,13 @@ namespace Foundation {
         const fSftpUploadComplete& callback,
         const fSftpUploadProgress& progressCallback) {
         if (_State != eSftpState::Connected
-            || _UploadActive
+            || _UploadActive || !_Temporary.empty()
             || request._RemotePath.empty()
             || !callback) {
             return false;
         }
         _UploadRequest = std::move(request);
+        _UploadTotal = _UploadRequest._Content.size();
         _UploadCallback = callback;
         _UploadProgressCallback = progressCallback;
         _UploadOffset = 0;
@@ -95,6 +103,9 @@ namespace Foundation {
     }
 
     void SftpSession::Close() {
+        if (_State == eSftpState::Closing) {
+            return;
+        }
         if (_State == eSftpState::Closed || _State == eSftpState::Failed) {
             if (_Route) {
                 _Route->Close();
@@ -102,7 +113,25 @@ namespace Foundation {
             return;
         }
 
+        if (_Publish) {
+            CancelPublish();
+        }
+        else if (_Debug) {
+            CloseDebug();
+        }
+        else if (_State == eSftpState::Connected && !_Temporary.empty() && !_CleanupAttempted) {
+            if (!BeginCleanup(true, false, {})) CloseTransport();
+        }
+        else if (!DeferCloseForProbe()) {
+            CloseTransport();
+        }
+    }
+
+    void SftpSession::CloseTransport() {
         _State = eSftpState::Closing;
+        AbandonDebug(eSftpTransferError::Cancelled);
+        AbandonPublish(eSftpTransferError::Cancelled);
+        CompleteDirectory(eSftpTransferError::Cancelled, "SFTP directory operation was cancelled.");
         CompleteUpload(
             false,
             eSftpTransferError::Cancelled,
@@ -146,13 +175,18 @@ namespace Foundation {
 
     void SftpSession::OnRouteDisconnected() {
         const bool wasConnected = _Connected;
+        _State = eSftpState::Closed;
+        AbandonDebug(eSftpTransferError::ConnectionClosed);
+        AbandonPublish(eSftpTransferError::ConnectionClosed);
+        CompleteDirectory(eSftpTransferError::ConnectionClosed,
+            _Directory._Probe.empty() ? "SFTP SSH route was disconnected."
+                : "SFTP disconnected before confirming probe cleanup: " + _Directory._Probe);
         CompleteUpload(
             false,
             eSftpTransferError::ConnectionClosed,
             "SFTP SSH route was disconnected.");
         CleanupSftpHandles();
         _Connected = false;
-        _State = eSftpState::Closed;
         CompleteConnect(
             false,
             eSshConnectError::TcpConnectFailed,
@@ -202,6 +236,15 @@ namespace Foundation {
                 }
                 ++operations;
                 switch (_State) {
+                case eSftpState::Debug:
+                    continueDriving = DriveDebug(acknowledgedBytes);
+                    break;
+                case eSftpState::Publishing:
+                    continueDriving = DrivePublish(acknowledgedBytes);
+                    break;
+                case eSftpState::Directory:
+                    continueDriving = DriveDirectory();
+                    break;
                 case eSftpState::InitializingSftp:
                     _Sftp = libssh2_sftp_init(session);
                     if (!_Sftp) {
@@ -342,6 +385,9 @@ namespace Foundation {
             && _Route
             && _Route->TargetSession()
             && (_State == eSftpState::InitializingSftp
+                || _State == eSftpState::Directory
+                || _State == eSftpState::Publishing
+                || _State == eSftpState::Debug
                 || _State == eSftpState::OpeningRemoteFile
                 || _State == eSftpState::WritingRemoteFile
                 || _State == eSftpState::ClosingRemoteFile)) {
@@ -370,7 +416,7 @@ namespace Foundation {
         }
 
         const auto now = std::chrono::steady_clock::now();
-        const std::size_t totalBytes = _UploadRequest._Content.size();
+        const std::uint64_t totalBytes = _UploadTotal;
         const bool completed = _UploadOffset >= totalBytes;
         if (_UploadProgressReported
             && _LastUploadProgressOffset == _UploadOffset
@@ -433,6 +479,7 @@ namespace Foundation {
         _UploadRequest = {};
         _UploadCallback = nullptr;
         _UploadProgressCallback = nullptr;
+        _UploadTotal = 0;
         _UploadOffset = 0;
         _LastUploadProgressOffset = 0;
         _LastUploadProgressTime = {};
