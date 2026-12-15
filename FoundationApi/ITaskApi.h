@@ -27,6 +27,12 @@ namespace Foundation {
     struct TaskSubmitOptions final {
         UInt64 _OwnerId = InvalidTaskOwnerId;
         eTaskExecutionType _ExecutionType = eTaskExecutionType::Concurrent;
+        // Serialized 要求非零键。在同一任务系统的一次 Launch 到 Release 期间，
+        // 相同键的任务体固定在同一工作线程，按入队顺序串行执行。此规则跨
+        // Owner、SubmitTask 和 TaskGroup，队列清空再提交也有效。组内按添加
+        // 顺序入队。不同键可能共用工作线程，工作线程不提供常驻事件循环。
+        // 线程归属只适用于实际执行的任务体。取消可跳过未开始的任务，常规
+        // 完成回调由 Update 线程派发。Concurrent 忽略该键。
         UInt64 _SerialKey = 0;
     };
 

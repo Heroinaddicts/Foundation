@@ -1,8 +1,12 @@
 #include "../Components/Task/TaskManager.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdlib>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 
@@ -35,11 +39,90 @@ public:
     void LogAsync(int, const char*, bool, const char*, int) override {}
     void LogSync(int, const char*, bool, const char*, int) override {}
 };
+
+// Keep the observations alive through Release even if a submission fails.
+// TaskManager catches exceptions from callbacks, so assert on the test thread.
+struct SerialTrace {
+    static constexpr int Rounds = 4;
+    static constexpr int PerRound = 10;
+    std::array<std::thread::id, Rounds * PerRound> Threads{};
+    std::atomic<int> Started{0}, Finished{0}, Delivered{0};
+    std::atomic<bool> Invalid{false};
+};
+
+void CheckSerialAffinity(Foundation::TaskManager& tasks, TestFoundation& foundation, SerialTrace& trace) {
+    const auto updateThread = std::this_thread::get_id();
+    const auto singleOwner = tasks.RegisterTaskOwner();
+    const auto groupOwner = tasks.RegisterTaskOwner();
+    Check(singleOwner != Foundation::InvalidTaskOwnerId && groupOwner != Foundation::InvalidTaskOwnerId,
+        "Serial owner registration failed");
+    constexpr UInt64 key = 73;
+    const Foundation::TaskSubmitOptions single{singleOwner, Foundation::eTaskExecutionType::Serialized, key};
+    const Foundation::TaskSubmitOptions grouped{groupOwner, Foundation::eTaskExecutionType::Serialized, key};
+    const auto work = [&trace](int index) {
+        return [&trace, index](Int64& code, Foundation::ITaskContext&) {
+            if (trace.Started.fetch_add(1) != index || trace.Finished.load() != index) trace.Invalid = true;
+            trace.Threads[index] = std::this_thread::get_id();
+            std::this_thread::yield();
+            code = index;
+            if (trace.Finished.fetch_add(1) != index) trace.Invalid = true;
+            return true;
+        };
+    };
+    const auto complete = [&trace, updateThread](const Foundation::TaskCompletion& task, bool ok,
+                                                const Foundation::ITaskContext&) {
+        const int next = trace.Delivered.fetch_add(1);
+        if (!ok || task._Code != next || std::this_thread::get_id() != updateThread) trace.Invalid = true;
+    };
+    Check(!tasks.SubmitTask({singleOwner, Foundation::eTaskExecutionType::Serialized, 0},
+                            work(0), complete).Accepted(), "Zero serial key accepted");
+    for (int round = 0; round < SerialTrace::Rounds; ++round) {
+        const int first = round * SerialTrace::PerRound;
+        const int end = first + SerialTrace::PerRound;
+        Check(tasks.SubmitTask(single, work(first), complete).Accepted(), "Serial head rejected");
+        auto* group = tasks.CreateTaskGroup();
+        Check(group != nullptr, "Serial group creation failed");
+        for (int index = first + 1; index < end - 1; ++index)
+            Check(group->AddTask(work(index), complete), "Serial group entry rejected");
+        Check(group->Start(grouped).Accepted(), "Serial group rejected");
+        Check(tasks.SubmitTask(single, work(end - 1), complete).Accepted(), "Serial tail rejected");
+
+        // Drain a whole round before refilling the same key. Affinity must
+        // survive an empty queue as well as consecutive submissions.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (trace.Delivered.load() < end && std::chrono::steady_clock::now() < deadline) {
+            tasks.Update(&foundation);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(trace.Delivered.load() == end && trace.Finished.load() == end, "Serial dispatch timed out");
+        Check(!trace.Invalid.load(), "Serial tasks overlapped, changed order or dispatched off Update");
+        for (int index = first; index < end; ++index)
+            Check(trace.Threads[index] != updateThread && trace.Threads[index] == trace.Threads.front(),
+                "Same serial key changed worker thread");
+    }
+    tasks.UnregisterTaskOwner(singleOwner);
+    tasks.UnregisterTaskOwner(groupOwner);
 }
 
-int main() {
+void CheckShutdown(Foundation::TaskManager& tasks, TestFoundation& foundation) {
+    for (int round = 0; round < 64; ++round) {
+        Check(tasks.Initialize(&foundation) && tasks.Launch(&foundation), "Worker restart failed");
+        // Race Release with initial idle waits and with workers returning
+        // to their condition variable after a submission wakes the pool.
+        if (round % 2) {
+            const auto owner = tasks.RegisterTaskOwner();
+            const auto result = tasks.SubmitTask({owner},
+                [](Int64& code, Foundation::ITaskContext&) { code = 0; return true; }, {});
+            Check(result.Accepted(), "Shutdown probe rejected");
+        }
+        tasks.Release(&foundation);
+    }
+}
+
+int RunChecks() {
     TestFoundation foundation;
     Foundation::TaskManager tasks;
+    SerialTrace serialTrace;
     try {
         Check(tasks.Initialize(&foundation), "Initialize failed");
         Check(tasks.Launch(&foundation), "Launch failed");
@@ -99,12 +182,38 @@ int main() {
         }
         Check(groupCompleted == 2, "Group completion did not drain after restoring budget");
         tasks.UnregisterTaskOwner(options._OwnerId);
+        CheckSerialAffinity(tasks, foundation, serialTrace);
         tasks.Release(&foundation);
-        std::cout << "Task completion budgets and Update-thread dispatch passed\n";
+        CheckShutdown(tasks, foundation);
+        std::cout << "Task budgets, Update dispatch, same-key affinity/order and 64 shutdown cycles passed\n";
         return 0;
     } catch (const std::exception& error) {
         tasks.Release(&foundation);
         std::cerr << error.what() << '\n';
         return 1;
     }
+}
+}
+
+int main() {
+    // A lost wakeup blocks join(), so the test deadline must not depend on
+    // either Update or a worker in the pool under test.
+    std::mutex mutex;
+    std::condition_variable done;
+    bool finished = false;
+    std::thread watchdog([&] {
+        std::unique_lock lock(mutex);
+        if (!done.wait_for(lock, std::chrono::seconds(60), [&] { return finished; })) {
+            std::cerr << "Task regression timed out while running or releasing the worker pool\n";
+            std::_Exit(EXIT_FAILURE);
+        }
+    });
+    const int status = RunChecks();
+    {
+        std::lock_guard lock(mutex);
+        finished = true;
+    }
+    done.notify_one();
+    watchdog.join();
+    return status;
 }

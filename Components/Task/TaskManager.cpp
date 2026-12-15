@@ -128,8 +128,10 @@ namespace Foundation {
             std::lock_guard<std::mutex> lock(_Mutex);
             _AcceptingTasks = false;
             CancelAllTasksLocked();
+            // Change the wait predicate under the same mutex as Run(). A
+            // worker must not miss shutdown between checking it and sleeping.
+            RequestStop();
         }
-        RequestStop();
         _WakeCondition.notify_all();
         Wait();
 
