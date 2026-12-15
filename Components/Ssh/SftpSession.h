@@ -11,7 +11,8 @@ namespace Foundation {
     class LinuxHashBatch;
 
     class SftpSession final : public ISftpSession, public ISftpPublishSession, public ISftpDebugSession,
-                              public ISftpDebugPlatformSession {
+                              public ISftpDebugPlatformSession, public ISftpDebugProgressSession,
+                              public ISftpDebugStreamSession {
     public:
         SftpSession(
             const SshConnectOptions& options,
@@ -41,7 +42,9 @@ namespace Foundation {
             std::string destination, std::vector<SftpPublishFile> files,
             const fSftpUploadComplete& complete, const fSftpUploadProgress& progress) override;
         bool QueryDebugPlatform(const fPlatform& complete) override;
+        void SetDebugProgress(std::function<void(eSftpDebugStage)> progress) override;
         bool StartLauncher(const fLauncherLine& line, const fLauncherExit& exited) override;
+        bool WriteLauncher(std::string bytes, std::function<void(bool)> complete) override;
         bool SendLauncherLine(std::string line) override;
         bool CancelLauncher() override;
         bool CleanupTemporary(const fSftpUploadComplete& complete) override;
@@ -139,6 +142,7 @@ namespace Foundation {
         void DriveStateMachine();
         void NotifyEvent(eSftpSessionEvent event);
         void NotifyUploadProgress(bool force = false, bool cacheAdvanced = false);
+        void NotifyDebugProgress(eSftpDebugStage stage);
         void CompleteConnect(
             bool success,
             eSshConnectError error,
@@ -170,6 +174,10 @@ namespace Foundation {
         const bool _Verified;
         // Update-thread only. Never carried between authenticated routes.
         eSftpDebugPlatform _Platform = eSftpDebugPlatform::Unknown;
+        std::function<void(eSftpDebugStage)> _DebugProgress;
+        std::optional<eSftpDebugStage> _LastDebugStage;
+        std::chrono::steady_clock::time_point _LastDebugProgressTime{};
+        bool _DebugProgressReplaced = false;
         std::vector<OwnedEntry> _Temporary;
         DebugOperation* _Debug = nullptr;
         bool _LauncherUsed = false;

@@ -83,9 +83,6 @@ namespace Foundation {
         std::array<std::string, 2> _CacheDirs;
         std::size_t _CacheDir = 0;
         bool _AttemptedDir = false;
-        std::size_t _Scan = 0;
-        std::size_t _SingleUntil = 0;
-        std::vector<std::size_t> _Candidates;
         LinuxHashBatch _Hashes;
         CacheReturn _Return;
         std::size_t _InspectCursor = 0;
@@ -178,13 +175,11 @@ namespace Foundation {
                 // Prepare the complete inventory before starting I/O. Transfer
                 // it to the session only after the server confirms rename.
                 const bool posix = !SshDebugPolicy::WindowsDrive(_Destination);
-                std::unordered_map<std::string, std::size_t> occurrences;
                 if (posix) {
                     _CacheDirs[0] = _Destination.substr(0, _Destination.rfind('/') + 1) + ".gamesprout-cache";
                     _CacheDirs[1] = _CacheDirs[0] + "/sha256";
-                    _Candidates.reserve(64);
                 }
-                bool launcher = false, server = false;
+                bool launcher = false;
                 std::size_t fileIndex = 0;
                 _TemporaryEntries.reserve(_Entries.size());
                 for (auto& entry : _Entries) {
@@ -199,21 +194,17 @@ namespace Foundation {
                     if (!SshDebugPolicy::AllowedRelative(file._RelativePath)) return false;
                     std::string cache;
                     if (posix) {
-                        const bool isHost = file._RelativePath == LinuxLauncherPath;
-                        const bool isServer = file._RelativePath == SshDebugPolicy::LinuxServer;
-                        if (isHost && file._Size) launcher = true;
-                        if (isServer && file._Size) server = true;
-                        entry._Mode = (isHost || isServer) ? 0700 : 0600;
-                        // Duplicate contents need distinct private files, never
-                        // hard links shared with another release or permission.
-                        const auto key = file._Sha256 + (entry._Mode == 0700 ? ".0700." : ".0600.");
-                        cache = _CacheDirs[1] + '/' + key + std::to_string(occurrences[key]++);
+                        // The only Linux temporary file is the bootstrap host.
+                        // The host owns all payload assembly and cache entries.
+                        launcher = true;
+                        entry._Mode = 0700;
+                        cache = _CacheDirs[1] + '/' + file._Sha256 + ".0700.0";
                         if (cache.size() > 32768) return false;
                     }
                     else if (file._RelativePath == LauncherPath && file._Size) launcher = true;
                     _TemporaryEntries.push_back({path, file._Size, file._Sha256, entry._Mode, std::move(cache)});
                 }
-                if (!launcher || (posix && !server)) return false;
+                if (!launcher) return false;
                 _Stage = Stage::Parents;
             }
             return true;
@@ -311,7 +302,8 @@ namespace Foundation {
         if (SshDebugPolicy::WindowsDrive(destination)) {
             if (_Platform != eSftpDebugPlatform::Unknown) return false;
         }
-        else if (_Platform != eSftpDebugPlatform::LinuxAmd64) return false;
+        else if (_Platform != eSftpDebugPlatform::LinuxAmd64 || files.size() != 1 ||
+                 files.front()._RelativePath != LinuxLauncherPath || !files.front()._Size) return false;
         return BeginPublish(std::move(destination), std::move(files), complete, progress, true);
 #endif
     }
@@ -346,6 +338,7 @@ namespace Foundation {
         _Publish = op;
         _UploadActive = true;
         _UploadTotal = op->_Total;
+        if (temporary) _LastDebugStage.reset();
         _LastUploadProgressTime = std::chrono::steady_clock::now();
         _State = eSftpState::Publishing;
         DriveStateMachine();
@@ -405,6 +398,17 @@ namespace Foundation {
         const auto& root = op._Entries.front()._Path;
         const bool temporary = !op._TemporaryEntries.empty();
         const auto undo = temporary ? Stage::InspectUndo : Stage::Remove;
+        // Report only as the last action of a successful step, after state
+        // and byte counters are consistent. The first created directory
+        // starts staging even if every subsequent payload is a cache hit.
+        const auto advanced = [&] {
+            if (temporary && _Publish == &op && !op._Closing) {
+                if (op._Error != Error::None) NotifyDebugProgress(eSftpDebugStage::Cleanup);
+                else if (!op._Created && !op._CacheDirs[0].empty()) NotifyDebugProgress(eSftpDebugStage::CacheCheck);
+                else NotifyDebugProgress(eSftpDebugStage::Upload);
+            }
+            return true;
+        };
         // Only call after advancing a Linux release. A retry, a timer tick or
         // an empty reader slot is not evidence that the peer is progressing.
         const auto cacheAdvanced = [&] {
@@ -457,7 +461,7 @@ namespace Foundation {
                 : Inspect(destination, op._InspectCursor, true, true);
             if (result == Inspection::Wait) { op._Waiting = true; return false; }
             op._Waiting = false;
-            if (result == Inspection::More) return true;
+            if (result == Inspection::More) return advanced();
             if (result != Inspection::Safe) fail(Error::StatFailed, "Unsafe SFTP parent: " + destination);
             else stage = Stage::Check;
             return true;
@@ -482,6 +486,7 @@ namespace Foundation {
             else {
                 if (op._Created) stage = Stage::Commit;
                 else stage = op._CacheDirs[0].empty() ? Stage::Create : Stage::InspectCache;
+                return advanced();
             }
             return true;
         }
@@ -490,7 +495,7 @@ namespace Foundation {
             const auto result = Inspect(path, op._InspectCursor, true, false, nullptr, 0700);
             op._Waiting = result == Inspection::Wait;
             if (op._Waiting) return false;
-            if (result == Inspection::More) return true;
+            if (result == Inspection::More) return advanced();
             if (result == Inspection::Missing && !op._AttemptedDir) stage = Stage::MakeCache;
             else if (result != Inspection::Safe)
                 fail(Error::PermissionDenied, "Expected a private Linux cache directory.\ncache=" + path);
@@ -498,6 +503,7 @@ namespace Foundation {
                 op._AttemptedDir = false;
                 if (++op._CacheDir == op._CacheDirs.size()) stage = Stage::Scan;
                 cacheAdvanced();
+                return advanced();
             }
             return true;
         }
@@ -511,57 +517,44 @@ namespace Foundation {
                 // A competing session may have created the directory first.
                 op._AttemptedDir = true;
                 stage = Stage::InspectCache;
+                if (!status) return advanced();
             }
             return true;
         }
         case Stage::Scan: {
-            if (op._Scan == op._Entries.size()) {
-                stage = op._Hashes.Empty() ? Stage::Create : Stage::Verify;
-                return true;
-            }
-            auto& item = op._TemporaryEntries[op._Scan];
-            if (item.Cache.empty()) { ++op._Scan; return true; }
+            auto& item = op._TemporaryEntries.back();
             const auto result = Inspect(item.Cache, op._InspectCursor, false, false, &item.Size, item.Mode);
             op._Waiting = result == Inspection::Wait;
             if (op._Waiting) return false;
-            if (result == Inspection::More) return true;
+            if (result == Inspection::More) return advanced();
             if (result == Inspection::Safe) {
                 if (!op._Hashes.Add(item.Cache, item.Hash)) {
-                    if (op._Hashes.Empty()) fail(Error::ReadFailed, "Cannot encode cache check");
-                    else stage = Stage::Verify;
+                    fail(Error::ReadFailed, "Cannot encode cache check");
                     return true;
                 }
-                op._Candidates.push_back(op._Scan);
-                if (op._Scan < op._SingleUntil) stage = Stage::Verify;
+                stage = Stage::Verify;
             }
-            else if (result != Inspection::Missing) item.Cache.clear(); // leave an unknown slot untouched
-            ++op._Scan;
+            else {
+                if (result != Inspection::Missing) item.Cache.clear();
+                stage = Stage::Create;
+            }
             cacheAdvanced();
-            return true;
+            return advanced();
         }
         case Stage::Verify: {
             if (!op._Waiting && !op._Closing) _Route->StartCleanupTimeout([this] { CloseTransport(); });
             const auto result = VerifyBatch(op._Hashes, op._Waiting);
             if (result == Inspection::Wait) return false;
-            if (result == Inspection::More) return true;
+            if (result == Inspection::More) return advanced();
             if (!op._Closing) _Route->CompleteConnectionSetup();
             if (result == Inspection::Safe) {
-                for (const auto index : op._Candidates) {
-                    op._Entries[index]._Hit = true;
-                    _UploadTotal -= op._TemporaryEntries[index].Size;
-                }
+                op._Entries.back()._Hit = true;
+                _UploadTotal -= op._TemporaryEntries.back().Size;
             }
-            else if (op._Candidates.size() > 1) {
-                // Isolate bad/contended entries without re-uploading the
-                // other files from this batch. No partial transcript is trusted.
-                op._SingleUntil = op._Scan;
-                op._Scan = op._Candidates.front();
-            }
-            else op._TemporaryEntries[op._Candidates.front()].Cache.clear();
-            op._Candidates.clear();
-            stage = Stage::Scan;
+            else op._TemporaryEntries.back().Cache.clear();
+            stage = Stage::Create;
             cacheAdvanced();
-            return true;
+            return advanced();
         }
         case Stage::CheckEntry: {
             if (op._Created == op._Entries.size()) { stage = Stage::Create; return true; }
@@ -569,7 +562,7 @@ namespace Foundation {
             const auto result = Inspect(entry._Path, op._InspectCursor, entry._Directory, true);
             if (result == Inspection::Wait) { op._Waiting = true; return false; }
             op._Waiting = false;
-            if (result == Inspection::More) return true;
+            if (result == Inspection::More) return advanced();
             if (result != Inspection::Safe) fail(Error::StatFailed, "Unsafe staging parent: " + entry._Path);
             else stage = entry._Hit ? Stage::CheckBorrow : Stage::Create;
             return true;
@@ -579,7 +572,7 @@ namespace Foundation {
             const auto result = Inspect(item.Cache, op._InspectCursor, false, false, &item.Size, item.Mode);
             op._Waiting = result == Inspection::Wait;
             if (op._Waiting) return false;
-            if (result == Inspection::More) return true;
+            if (result == Inspection::More) return advanced();
             if (result == Inspection::Safe) stage = Stage::Borrow;
             else {
                 if (result != Inspection::Missing) item.Cache.clear();
@@ -587,7 +580,7 @@ namespace Foundation {
                 op._Entries[op._Created]._Hit = false;
                 stage = Stage::Create;
             }
-            return true;
+            return advanced();
         }
         case Stage::Borrow: {
             auto& entry = op._Entries[op._Created];
@@ -600,6 +593,7 @@ namespace Foundation {
                 ++op._Created;
                 stage = Stage::Read;
                 cacheAdvanced();
+                return advanced();
             }
             else if (confirmedRejection(status)) {
                 // A cache hit is only a hint until rename grants exclusive ownership.
@@ -656,7 +650,7 @@ namespace Foundation {
                 stage = Stage::Read;
             }
             ++op._Created;
-            return true;
+            return advanced();
         }
         case Stage::Read:
             if (!op.Take()) {
@@ -666,8 +660,9 @@ namespace Foundation {
             if (op._Current._Error) {
                 fail(Error::ReadFailed, std::string(op._Current._Error) + ": "
                     + op._Entries[op._Created - 1]._Path.substr(root.size() + 1));
+                return true;
             }
-            else if (op._Entries[op._Created - 1]._Hit) {
+            if (op._Entries[op._Created - 1]._Hit) {
                 // Keep the reader's independent local SHA-256 check. Cached
                 // blocks do not enter the network or upload byte counters.
                 acknowledgedBytes += op._Current._Bytes.size();
@@ -675,7 +670,7 @@ namespace Foundation {
                 cacheAdvanced();
             }
             else stage = op._Current._Bytes.empty() ? Stage::Close : Stage::Write;
-            return true;
+            return advanced();
         case Stage::Write: {
             const auto& bytes = op._Current._Bytes;
             const auto count = libssh2_sftp_write(_RemoteFile,
@@ -696,7 +691,7 @@ namespace Foundation {
                 stage = op._Current._Last ? Stage::Close : Stage::Read;
             }
             NotifyUploadProgress();
-            return true;
+            return advanced();
         }
         case Stage::Close: {
             const int status = libssh2_sftp_close_handle(_RemoteFile);
@@ -707,11 +702,12 @@ namespace Foundation {
             if (status) {
                 fail(Error::CloseFailed, storageError(status, "Cannot close SFTP file "
                     + op._Entries[op._Created - 1]._Path));
+                return true;
             }
             if (op._Error != Error::None) stage = undo;
             else if (op._Entries[op._Created - 1]._Mode) stage = Stage::CheckMode;
             else stage = temporary ? Stage::CheckEntry : Stage::Create;
-            return true;
+            return advanced();
         }
         case Stage::CheckMode: {
             // Verify the server actually honored OPEN/MKDIR. Never apply
@@ -720,12 +716,13 @@ namespace Foundation {
             const auto result = Inspect(entry._Path, op._InspectCursor, entry._Directory, false, nullptr, entry._Mode);
             if (result == Inspection::Wait) { op._Waiting = true; return false; }
             op._Waiting = false;
-            if (result == Inspection::More) return true;
+            if (result == Inspection::More) return advanced();
             if (result != Inspection::Safe)
                 fail(Error::PermissionDenied, "Cannot verify Linux entry type and mode: " + entry._Path);
             else {
                 stage = temporary ? Stage::CheckEntry : Stage::Create;
                 cacheAdvanced();
+                return advanced();
             }
             return true;
         }
@@ -758,15 +755,16 @@ namespace Foundation {
                 entry._Hit ? &op._TemporaryEntries[op._Created - 1].Size : nullptr, entry._Hit ? entry._Mode : 0);
             if (result == Inspection::Wait) { op._Waiting = true; return false; }
             op._Waiting = false;
-            if (result == Inspection::More) return true;
-            if (result == Inspection::Safe) stage = entry._Hit ? Stage::VerifyUndo : Stage::Remove;
-            else {
-                if (result != Inspection::Missing && op._Error != Error::CleanupFailed) {
-                    op._Error = Error::CleanupFailed;
-                    op._Message += " Unsafe staging entry left.\nentry=" + entry._Path;
-                }
-                --op._Created;
+            if (result == Inspection::More) return advanced();
+            if (result == Inspection::Safe) {
+                stage = entry._Hit ? Stage::VerifyUndo : Stage::Remove;
+                return advanced();
             }
+            if (result != Inspection::Missing && op._Error != Error::CleanupFailed) {
+                op._Error = Error::CleanupFailed;
+                op._Message += " Unsafe staging entry left.\nentry=" + entry._Path;
+            }
+            --op._Created;
             return true;
         }
         case Stage::VerifyUndo: {
@@ -777,15 +775,16 @@ namespace Foundation {
             const auto result = op._Hashes.Empty() && !op._Hashes.Add(path, item.Hash)
                 ? Inspection::Unsafe : VerifyBatch(op._Hashes, op._Waiting);
             if (result == Inspection::Wait) return false;
-            if (result == Inspection::More) return true;
+            if (result == Inspection::More) return advanced();
             if (!op._Closing) _Route->CompleteConnectionSetup();
-            if (result == Inspection::Safe) stage = Stage::Return;
-            else {
-                op._Error = Error::CleanupFailed;
-                op._Message += " Borrowed content changed.\nentry=" + path;
-                --op._Created;
-                stage = undo;
+            if (result == Inspection::Safe) {
+                stage = Stage::Return;
+                return advanced();
             }
+            op._Error = Error::CleanupFailed;
+            op._Message += " Borrowed content changed.\nentry=" + path;
+            --op._Created;
+            stage = undo;
             return true;
         }
         case Stage::Return: {
@@ -795,7 +794,7 @@ namespace Foundation {
             const auto result = ReturnCache(op._Return, path, item);
             op._Waiting = result == CacheResult::Wait;
             if (op._Waiting) return false;
-            if (result == CacheResult::More) return true;
+            if (result == CacheResult::More) return advanced();
             op._Return = {};
             if (result == CacheResult::Occupied) op._Entries[index]._Hit = false;
             else {
@@ -806,7 +805,7 @@ namespace Foundation {
                 --op._Created;
             }
             stage = undo;
-            return true;
+            return result == CacheResult::Failed ? true : advanced();
         }
         case Stage::Remove: {
             if (!op._Created) {
@@ -827,7 +826,7 @@ namespace Foundation {
             }
             --op._Created;
             stage = undo;
-            return true;
+            return status ? true : advanced();
         }
         }
         const bool closing = op._Closing;

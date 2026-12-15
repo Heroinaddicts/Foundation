@@ -153,6 +153,44 @@ namespace Foundation {
         virtual bool QueryDebugPlatform(const fPlatform& complete) = 0;
     };
 
+    enum class eSftpDebugStage : std::uint8_t {
+        CacheCheck, // Linux destination, cache inventory and batch digests.
+        Upload,     // Staging, including cache loans and local hash checks (even 0/0).
+        Verify,     // Pre-launch LSTAT and content verification.
+        Launch,     // First pending or accepted launcher exec, not host readiness.
+        Cleanup     // Explicit cleanup or publish rollback, including cache returns.
+    };
+
+    // Optional, borrowed via dynamic_cast from ISftpSession*. Register and
+    // receive on the Update thread. Replaces the session observer, {} clears
+    // it. May run inline before the initiating call returns. May replace or
+    // clear itself, cancel the launcher or request Close. Close/disconnect
+    // clears it. Clear before releasing captured state. No replay or result.
+    // Temporary deployments only. First progress of each stage is immediate,
+    // repeats require actual progress and are limited to one per 250 ms.
+    // Launch fires at most once, after the first exec call. Polls, platform
+    // queries and running launcher I/O do not produce reports.
+    // The byte progress and operation completion callbacks remain independent.
+    class ISftpDebugProgressSession {
+    public:
+        virtual ~ISftpDebugProgressSession() = default;
+        virtual void SetDebugProgress(std::function<void(eSftpDebugStage)> progress) = 0;
+    };
+
+    // Linux debug host stdin after StartLauncher, borrowed via dynamic_cast
+    // from the verified ISftpSession. Raw chunks of 1 to 262144 bytes,
+    // no encoding or newline, ordered with SendLauncherLine. One chunk may be
+    // in flight. Supply a nonempty callback. False rejects without a callback.
+    // True delivers exactly one Update-thread callback, possibly inline.
+    // A true result means the entire chunk reached libssh2, not a host ACK.
+    // An unfinished write completes false before the launcher exit callback.
+    // The completion may submit the next chunk, cancel the host or close.
+    class ISftpDebugStreamSession {
+    public:
+        virtual ~ISftpDebugStreamSession() = default;
+        virtual bool WriteLauncher(std::string bytes, std::function<void(bool)> complete) = 0;
+    };
+
     // Optional debug deployment. Borrow via dynamic_cast from the
     // ISftpSession returned by ConnectSftpVerified. Uses the same Update
     // thread, SSH route and operation slot as Publish. No general command API.
@@ -169,8 +207,8 @@ namespace Foundation {
         // Absolute /C:/.../gs-play-<UUID> on Windows, /.../gs-play-<UUID> on
         // Linux (one optional trailing slash). Windows expects LauncherPath.
         // Linux requires a successful QueryDebugPlatform on this same session,
-        // LinuxLauncherPath and Package/GameSproutServer (both 0700). Other
-        // Linux files use 0600, directories 0700. Linux x64 may borrow
+        // exactly one nonempty LinuxLauncherPath and no payload files. Both
+        // the directory and host use mode 0700. Linux x64 may borrow
         // verified content from a private .gamesprout-cache beside the
         // destination. Progress counts acknowledged upload bytes and the
         // current transfer total, excluding confirmed cache hits. As Linux
@@ -205,8 +243,8 @@ namespace Foundation {
         // the remote process exited. Wait for the exit callback before cleanup.
         virtual bool CancelLauncher() = 0;
         // Only recorded entries, never a caller-supplied path or ordinary
-        // Publish result. Verified Linux payloads can return to private cache
-        // slots. Completion reports zero bytes and any residual path (cache=
+        // Publish result. A verified Linux launcher may return to its private
+        // cache slot. Completion reports zero bytes and any residual path (cache=
         // is also supplied when a cache move cannot be confirmed).
         virtual bool CleanupTemporary(const ISftpSession::fSftpUploadComplete& complete) = 0;
     };

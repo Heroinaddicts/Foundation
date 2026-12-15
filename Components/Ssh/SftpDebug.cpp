@@ -112,8 +112,6 @@ namespace Foundation {
         Stage Step = Stage::Inspect;
         std::size_t Cursor = 0;
         std::size_t HostIndex = 0;
-        std::size_t Scan = 0;
-        std::size_t BatchStart = 0;
         LinuxHashBatch Hashes;
         CacheReturn Return;
         bool Launch = false;
@@ -124,7 +122,13 @@ namespace Foundation {
         bool Eof = false;
         std::string Command;
         std::string Output;
-        std::deque<std::string> Lines;
+        struct Input {
+            std::string Bytes;
+            bool Binary;
+        };
+        std::deque<Input> Inputs;
+        std::function<void(bool)> WriteComplete;
+        bool CheckOutput = false;
         std::size_t Queued = 0;
         std::size_t Offset = 0;
         std::uint64_t Read = 0;
@@ -200,6 +204,7 @@ namespace Foundation {
         op->Launch = true;
         if (_Temporary.front().Mode) op->Step = DebugOperation::Stage::Inventory;
         op->HostIndex = static_cast<std::size_t>(it - _Temporary.begin());
+        _LastDebugStage.reset();
         _LauncherUsed = true;
         _Debug = op;
         _State = eSftpState::Debug;
@@ -212,11 +217,24 @@ namespace Foundation {
         if (!_Debug || !_Debug->Launch || _Debug->Cancel || _Debug->Eof ||
             _Debug->Result != Error::None || line.size() > MaxLine ||
             line.find_first_of("\r\n") != std::string::npos || (!line.empty() && !ValidPath(line)) ||
-            _Debug->Lines.size() >= 256 || line.size() + 1 > MaxPending - _Debug->Queued)
+            _Debug->Inputs.size() >= 256 || line.size() + 1 > MaxPending - _Debug->Queued)
             return false;
         line.push_back('\n');
-        _Debug->Lines.push_back(std::move(line));
-        _Debug->Queued += _Debug->Lines.back().size();
+        _Debug->Inputs.push_back({std::move(line), false});
+        _Debug->Queued += _Debug->Inputs.back().Bytes.size();
+        DriveStateMachine();
+        return true;
+    }
+
+    bool SftpSession::WriteLauncher(std::string bytes, std::function<void(bool)> complete) {
+        if (!_Debug || !_Debug->Launch || _Debug->Cancel || _Debug->Closing || _Debug->Eof ||
+            _Debug->Result != Error::None || _Temporary.empty() || !_Temporary.front().Mode ||
+            _Debug->WriteComplete || !complete || bytes.empty() || bytes.size() > 256 * 1024)
+            return false;
+        // The deque preserves libssh2's retry buffer while callbacks queue more input.
+        try { _Debug->Inputs.push_back({std::move(bytes), true}); }
+        catch (...) { return false; }
+        _Debug->WriteComplete = std::move(complete);
         DriveStateMachine();
         return true;
     }
@@ -244,6 +262,7 @@ namespace Foundation {
         if (_Temporary.front().Mode) op->Step = DebugOperation::Stage::Inventory;
         _LauncherUsed = true;
         _CleanupAttempted = true;
+        _LastDebugStage.reset();
         _Debug = op;
         _State = eSftpState::Debug;
         if (closing || _Temporary.front().Mode) _Route->StartCleanupTimeout([this] { CloseTransport(); });
@@ -304,13 +323,12 @@ namespace Foundation {
                 }
             }
         }
+        auto write = std::move(op->WriteComplete);
         auto exited = std::move(op->Exited);
         auto cleaned = std::move(op->Cleaned);
         if (error != Error::None && !_Temporary.empty()) {
             message += "\ndestination=" + _Temporary.front().Path;
-            auto index = launch ? op->HostIndex : _Temporary.size() - 1;
-            if (op->Step == DebugOperation::Stage::Inventory && op->Scan < _Temporary.size()) index = op->Scan;
-            if (op->Step == DebugOperation::Stage::Verify) index = op->BatchStart;
+            const auto index = launch ? op->HostIndex : _Temporary.size() - 1;
             message += "\nentry=" + _Temporary[index].Path;
             if (op->Step == DebugOperation::Stage::Return) message += "\ncache=" + _Temporary[index].Cache;
         }
@@ -320,6 +338,10 @@ namespace Foundation {
             _Route->CompleteConnectionSetup();
             _Route->NotifyProgress();
             _State = closing ? eSftpState::Closing : eSftpState::Connected;
+        }
+        if (write) {
+            try { write(false); }
+            catch (...) {}
         }
         if (rollback) {
             if (error == Error::None)
@@ -351,6 +373,13 @@ namespace Foundation {
         const auto length = static_cast<unsigned int>(path.size());
         const bool directory = entry && entry->Hash.empty();
         auto* session = _Route->TargetSession();
+        // Finish mutating the operation before yielding to an observer. A
+        // cleanup inventory (including its hash checks) stays in Cleanup.
+        const auto advanced = [&] {
+            if (!op.Cancel && !op.Closing)
+                NotifyDebugProgress(op.Launch ? eSftpDebugStage::Verify : eSftpDebugStage::Cleanup);
+            return true;
+        };
         const auto renewLinuxDeadline = [&]() {
             // Leave the hard cancellation deadline intact. Successful file
             // checks give the next item its own timeout on high-latency links.
@@ -385,43 +414,37 @@ namespace Foundation {
 
         switch (step) {
         case Stage::Inventory: {
-            // Check every file on the target, including the child server.
-            // A Linux launch or cleanup must never stream the package back.
-            if (op.Scan == _Temporary.size()) {
-                step = !op.Hashes.Empty() ? Stage::Verify : Stage::Recheck;
-                return true;
-            }
-            const auto& item = _Temporary[op.Scan];
-            if (item.Hash.empty()) { ++op.Scan; return true; }
-            const auto result = Inspect(item.Path, op.Cursor, false, false, &item.Size, item.Mode);
+            // Linux owns only the launcher's file and its temporary directory.
+            // The debug host owns all payload files that arrive over stdin.
+            if (directory) { step = Stage::Recheck; return true; }
+            const auto result = Inspect(path, op.Cursor, false, false, &entry->Size, entry->Mode);
             op.Waiting = result == Inspection::Wait;
             if (op.Waiting) return false;
-            if (result == Inspection::More) return true;
+            if (result == Inspection::More) return advanced();
             if (result != Inspection::Safe)
-                return fail(Error::StatFailed, "Unsafe or modified Linux release entry");
+                return fail(Error::StatFailed, "Unsafe or modified Linux launcher");
             renewLinuxDeadline();
-            if (op.Hashes.Empty()) op.BatchStart = op.Scan;
-            if (op.Hashes.Add(item.Path, item.Hash)) ++op.Scan;
-            else if (!op.Hashes.Empty()) step = Stage::Verify;
-            else return fail(Error::ReadFailed, "Cannot encode Linux digest check");
-            return true;
+            if (!op.Hashes.Add(path, entry->Hash))
+                return fail(Error::ReadFailed, "Cannot encode Linux digest check");
+            step = Stage::Verify;
+            return advanced();
         }
         case Stage::Verify: {
             const auto result = VerifyBatch(op.Hashes, op.Waiting);
             if (result == Inspection::Wait) return false;
-            if (result == Inspection::More) return true;
+            if (result == Inspection::More) return advanced();
             if (result != Inspection::Safe)
-                return fail(Error::ReadFailed, "Linux SHA-256 verification failed for batch starting at entry");
+                return fail(Error::ReadFailed, "Linux launcher SHA-256 verification failed");
             renewLinuxDeadline();
-            step = Stage::Inventory;
-            return true;
+            step = Stage::Recheck;
+            return advanced();
         }
         case Stage::Inspect:
         case Stage::Recheck: {
             const auto result = Inspect(path, op.Cursor, directory, false, &entry->Size, entry->Mode);
             op.Waiting = result == Inspection::Wait;
             if (op.Waiting) return false;
-            if (result == Inspection::More) return true;
+            if (result == Inspection::More) return advanced();
             if (result != Inspection::Safe)
                 return fail(Error::StatFailed, "Missing, changed or unsafe temporary entry");
             renewLinuxDeadline();
@@ -429,7 +452,7 @@ namespace Foundation {
             else if (step == Stage::Inspect) step = Stage::OpenFile;
             else if (op.Launch) step = Stage::OpenChannel;
             else step = entry->Cache.empty() ? Stage::Remove : Stage::Return;
-            return true;
+            return advanced();
         }
         case Stage::OpenFile:
             _RemoteFile = libssh2_sftp_open_ex(_Sftp, path.c_str(), length, LIBSSH2_FXF_READ, 0,
@@ -444,7 +467,7 @@ namespace Foundation {
             if (!op.Digest || !EVP_DigestInit_ex(op.Digest, EVP_sha256(), nullptr))
                 return fail(Error::ReadFailed, "Cannot initialize SHA-256");
             step = Stage::Hash;
-            return true;
+            return advanced();
         case Stage::Hash: {
             const auto count = libssh2_sftp_read(_RemoteFile, op.Buffer.data(), op.Buffer.size());
             if (blocked(count)) return false;
@@ -452,14 +475,14 @@ namespace Foundation {
             if (!count) {
                 if (!op.CorrectHash(*entry)) return fail(Error::ReadFailed, "Temporary file SHA-256 changed");
                 step = Stage::CloseFile;
-                return true;
+                return advanced();
             }
             const auto n = static_cast<std::size_t>(count);
             if (n > entry->Size - op.Read || !EVP_DigestUpdate(op.Digest, op.Buffer.data(), n))
                 return fail(Error::ReadFailed, "Temporary file changed during verification");
             op.Read += n;
             acknowledgedBytes += n;
-            return true;
+            return advanced();
         }
         case Stage::CloseFile: {
             const int result = libssh2_sftp_close_handle(_RemoteFile);
@@ -471,12 +494,12 @@ namespace Foundation {
                 return false;
             }
             step = Stage::Recheck;
-            return true;
+            return advanced();
         }
         case Stage::Return: {
             const auto result = ReturnCache(op.Return, path, *entry);
             if (result == CacheResult::Wait) return false;
-            if (result == CacheResult::More) return true;
+            if (result == CacheResult::More) return advanced();
             if (result == CacheResult::Failed) return fail(Error::CleanupFailed, "Linux cache return unconfirmed");
             op.Return = {};
             if (result == CacheResult::Occupied) {
@@ -485,7 +508,7 @@ namespace Foundation {
             }
             else _Temporary.pop_back(); // a file always has a parent directory
             step = Stage::Recheck;
-            return true;
+            return advanced();
         }
         case Stage::Remove: {
             // Only the exact acknowledged manifest, in reverse, never a walk
@@ -501,7 +524,7 @@ namespace Foundation {
                 return false;
             }
             step = _Temporary.front().Mode ? Stage::Recheck : Stage::Inspect;
-            return true;
+            return advanced();
         }
         case Stage::OpenChannel:
             op.Channel = libssh2_channel_open_session(session);
@@ -520,36 +543,69 @@ namespace Foundation {
             return true;
         }
         case Stage::Exec: {
+            // A pending first request marks the actual launch boundary.
+            // Retrying it (including eventual acceptance) is not a heartbeat.
+            const bool firstLaunch = op.Launch && !op.Waiting;
             const int result = libssh2_channel_process_startup(op.Channel, "exec", 4, op.Command.c_str(),
                 static_cast<unsigned int>(op.Command.size()));
-            if (blocked(result)) return false;
+            if (blocked(result)) {
+                if (firstLaunch) NotifyDebugProgress(eSftpDebugStage::Launch);
+                return false;
+            }
             if (result) return fail(Error::OpenFailed, op.Query ?
                 "Debug platform query refused" : "Debug host launch refused");
             if (!op.Query && !op.Closing && !op.Cancel) _Route->CompleteConnectionSetup();
             step = Stage::Stream;
+            if (firstLaunch) NotifyDebugProgress(eSftpDebugStage::Launch);
             return true;
         }
         case Stage::Stream: {
-            if (!op.Lines.empty()) {
-                const auto& line = op.Lines.front();
-                const auto sent = libssh2_channel_write_ex(op.Channel, 0, line.data() + op.Offset,
-                    line.size() - op.Offset);
-                if (blocked(sent)) return false;
-                if (sent < 0) return fail(Error::WriteFailed, "Debug host input failed");
-                if (!sent) { _Route->RequestActivity(); return false; }
-                const auto n = static_cast<std::size_t>(sent);
-                op.Offset += n;
-                op.Queued -= n;
-                acknowledgedBytes += n;
-                if (op.Offset == line.size()) {
-                    op.Lines.pop_front();
-                    op.Offset = 0;
+            // Alternate writes with stdout on Linux. A full SSH window can
+            // require incoming ACKs even before the current write completes.
+            const bool poll = std::exchange(op.CheckOutput, false);
+            const bool duplex = entry && entry->Mode;
+            bool stalled = false;
+            if (!poll && !op.Inputs.empty()) {
+                const auto& input = op.Inputs.front();
+                const auto remaining = input.Bytes.size() - op.Offset;
+                const auto sent = libssh2_channel_write_ex(op.Channel, 0,
+                    input.Bytes.data() + op.Offset, remaining);
+                if (blocked(sent) || !sent) {
+                    if (!sent) _Route->RequestActivity();
+                    if (!duplex || op.Cancel) return false;
+                    stalled = true;
                 }
-                return true;
+                else {
+                    if (sent < 0 || static_cast<std::size_t>(sent) > remaining)
+                        return fail(Error::WriteFailed, "Debug host input failed");
+                    const auto n = static_cast<std::size_t>(sent);
+                    op.Offset += n;
+                    if (!input.Binary) op.Queued -= n;
+                    acknowledgedBytes += n;
+                    op.CheckOutput = duplex;
+                    if (n == remaining) {
+                        const bool binary = input.Binary;
+                        op.Inputs.pop_front();
+                        op.Offset = 0;
+                        if (binary) {
+                            auto complete = std::exchange(op.WriteComplete, {});
+                            try { complete(!op.Cancel && !op.Closing); }
+                            catch (...) {}
+                        }
+                    }
+                    return true;
+                }
             }
             const auto received = libssh2_channel_read_ex(op.Channel, 0, op.Buffer.data(), op.Buffer.size());
             if (received == LIBSSH2_ERROR_EAGAIN || received == 0) {
-                if (!libssh2_channel_eof(op.Channel)) { _Route->HandleWouldBlock(); return false; }
+                if (!libssh2_channel_eof(op.Channel)) {
+                    if (poll && !op.Inputs.empty()) return true;
+                    // This read may have consumed an SSH window adjustment
+                    // without returning stdout. Don't strand the pending write.
+                    if (stalled) _Route->RequestActivity();
+                    else _Route->HandleWouldBlock();
+                    return false;
+                }
                 op.Eof = true;
                 if (!op.Query && !op.Output.empty()) return fail(Error::ReadFailed, "Truncated debug host line");
                 _Route->StartCleanupTimeout([this] { CloseTransport(); });

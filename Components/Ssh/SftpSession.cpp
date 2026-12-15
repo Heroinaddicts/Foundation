@@ -78,6 +78,28 @@ namespace Foundation {
         _Events[eventIndex].push_back(callback);
     }
 
+    void SftpSession::SetDebugProgress(std::function<void(eSftpDebugStage)> progress) {
+        _DebugProgressReplaced = true;
+        _DebugProgress = std::move(progress);
+    }
+
+    void SftpSession::NotifyDebugProgress(eSftpDebugStage stage) {
+        if (!_DebugProgress) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (_LastDebugStage == stage && now - _LastDebugProgressTime < s_ProgressTimeInterval) return;
+        _LastDebugStage = stage;
+        _LastDebugProgressTime = now;
+
+        // Only called at a completed step on the Update thread. _Driving
+        // defers nested drives. Keep the actual (possibly mutable) callable
+        // alive across replacement, unsubscribe and Close from inside it.
+        auto callback = std::exchange(_DebugProgress, {});
+        _DebugProgressReplaced = false;
+        try { callback(stage); }
+        catch (...) {}
+        if (!_DebugProgressReplaced) _DebugProgress = std::move(callback);
+    }
+
     bool SftpSession::Upload(
         SftpUploadRequest request,
         const fSftpUploadComplete& callback,
@@ -103,6 +125,7 @@ namespace Foundation {
     }
 
     void SftpSession::Close() {
+        SetDebugProgress({});
         if (_State == eSftpState::Closing) {
             return;
         }
@@ -174,6 +197,7 @@ namespace Foundation {
     }
 
     void SftpSession::OnRouteDisconnected() {
+        SetDebugProgress({});
         const bool wasConnected = _Connected;
         _State = eSftpState::Closed;
         AbandonDebug(eSftpTransferError::ConnectionClosed);

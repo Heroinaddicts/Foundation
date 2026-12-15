@@ -39,7 +39,6 @@ namespace Foundation::SshDebugPolicy {
     }
 
     inline constexpr char QueryCommand[] = "/usr/bin/uname -sm";
-    inline constexpr char LinuxServer[] = "Package/GameSproutServer";
 
     inline eSftpDebugPlatform Platform(std::string_view output) {
         if (output == "Linux x86_64\n") return eSftpDebugPlatform::LinuxAmd64;

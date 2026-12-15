@@ -14,6 +14,7 @@
 
 using namespace Foundation;
 using Err = eSftpTransferError;
+using Stage = eSftpDebugStage;
 static int checks;
 static void check(bool ok, const char* reason) {
     ++checks;
@@ -47,10 +48,16 @@ namespace fixture {
          stall = false;
     bool readAgain = false, writeAgain = false, loseRename = false, loseCreate = false, failFree = false;
     bool stripExec = false;
-    bool pauseScan, pauseDigest, scanning, verifying, pauseNextLoan;
+    bool failInput, zeroInput, retryScheduled, continuous;
+    std::size_t quantum, retrySize;
+    const char* retryBytes;
+    bool pauseCommit;
+    bool pauseScan, pauseDigest, scanning, verifying;
+    bool pauseExec, pausedStat, pauseWrite, writing;
+    std::string pausePath;
     int execs = 0, removed = 0, exitCode = 17;
     unsigned lastError = 0, writeFailure = 0;
-    std::function<void()> onActivity, timeout;
+    std::function<void()> onActivity, timeout, disconnect;
 
     void reset() {
         nodes.clear();
@@ -74,14 +81,26 @@ namespace fixture {
         execs = removed = 0;
         exitCode = 17;
         stripExec = false;
-        pauseScan = pauseDigest = scanning = verifying = pauseNextLoan = false;
+        failInput = zeroInput = retryScheduled = continuous = false;
+        quantum = 2;
+        retryBytes = nullptr;
+        retrySize = 0;
+        pauseCommit = false;
+        pauseScan = pauseDigest = scanning = verifying = false;
+        pauseExec = pausedStat = pauseWrite = writing = false;
+        pausePath.clear();
         lastError = writeFailure = 0;
         onActivity = {};
+        disconnect = {};
         timeout = {};
     }
     int stat(const char* p, unsigned n, int type, LIBSSH2_SFTP_ATTRIBUTES* attr) {
         check(type == LIBSSH2_SFTP_LSTAT, "followed a link");
         std::string name(p, n);
+        if (name == pausePath) {
+            pausedStat = true;
+            return LIBSSH2_ERROR_EAGAIN;
+        }
         if (pauseScan && name.starts_with(slots + "/")) {
             scanning = true;
             return LIBSSH2_ERROR_EAGAIN;
@@ -115,6 +134,10 @@ namespace fixture {
         return mock<LIBSSH2_SFTP_HANDLE>();
     }
     ssize_t write(const char* bytes, std::size_t size) {
+        if (pauseWrite) {
+            writing = true;
+            return 0;
+        }
         if (writeFailure) {
             lastError = writeFailure;
             return LIBSSH2_ERROR_SFTP_PROTOCOL;
@@ -141,7 +164,7 @@ namespace fixture {
         check(!(flags & LIBSSH2_SFTP_RENAME_OVERWRITE), "overwrite rename");
         if (loseRename)
             return LIBSSH2_ERROR_SOCKET_DISCONNECT;
-        if (waitRename) {
+        if (waitRename || (pauseCommit && std::string(q, qn) == root)) {
             renamePending = true;
             return LIBSSH2_ERROR_EAGAIN;
         }
@@ -157,11 +180,6 @@ namespace fixture {
         if (nodes.at(from).type == LIBSSH2_SFTP_S_IFREG) {
             check(from != link && to != link, "renamed link");
             borrowed += from.starts_with(slots + "/");
-            if (pauseNextLoan && from.starts_with(slots + "/")) {
-                pauseNextLoan = false;
-                waitRename = true;
-                renamePending = false;
-            }
             returned += to.starts_with(slots + "/");
             auto node = nodes.extract(from);
             node.key() = to;
@@ -203,6 +221,7 @@ namespace fixture {
             return 0;
         }
         command = requested;
+        if (pauseExec) return LIBSSH2_ERROR_EAGAIN;
         check(command == "/usr/bin/uname -sm" || command == "'" + root + "/GameSproutDebugHost'" ||
               command == "\"C:\\Users\\xxx\\有 空格\\gs-play-12345678-1234-1234-1234-123456789abc\\GameSproutDebugHost.exe\"",
               "unexpected SSH command");
@@ -220,14 +239,18 @@ namespace fixture {
             check(hashInput.size() <= 65536, "hash request too long");
             return count;
         }
-        if (stall)
-            return LIBSSH2_ERROR_EAGAIN;
-        if (!writeAgain) {
+        if (retryBytes) check(retryBytes == s && retrySize == n, "write retry arguments changed");
+        if (stall || (!writeAgain && !continuous)) {
+            retryBytes = s;
+            retrySize = n;
             writeAgain = true;
             return LIBSSH2_ERROR_EAGAIN;
         }
+        retryBytes = nullptr;
         writeAgain = false;
-        const auto used = (std::min)(n, std::size_t(2));
+        if (failInput) return LIBSSH2_ERROR_SOCKET_DISCONNECT;
+        if (zeroInput) { zeroInput = false; return 0; }
+        const auto used = (std::min)(n, quantum);
         input.append(s, used);
         return used;
     }
@@ -298,6 +321,7 @@ namespace Foundation {
     bool SshRoute::Start(INetApi*, ITimerApi*) {
         _State = eRouteState::Connected;
         fixture::onActivity = _ActivityCallback;
+        fixture::disconnect = [this] { Close(); };
         _ConnectCallback(true, eSshConnectError::None, "");
         return true;
     }
@@ -306,9 +330,11 @@ namespace Foundation {
     }
     void SshRoute::CompleteConnectionSetup() { fixture::timeout = {}; }
     void SshRoute::StartCleanupTimeout(fTimeout t) { fixture::timeout = t; }
-    void SshRoute::HandleWouldBlock() {}
-    void SshRoute::NotifyProgress() {}
-    void SshRoute::RequestActivity() {}
+    // Simulate an inbound-only SSH wait. The read may consume a window
+    // adjustment without producing any application bytes or a new event.
+    void SshRoute::HandleWouldBlock() { fixture::retryScheduled = false; }
+    void SshRoute::NotifyProgress() { fixture::retryScheduled = false; }
+    void SshRoute::RequestActivity() { fixture::retryScheduled = true; }
     void SshRoute::Close() {
         if (_State == eRouteState::Closed)
             return;
@@ -329,6 +355,28 @@ namespace fixture {
         SftpSession session;
         std::uint64_t transferred = 0;
         std::vector<std::pair<std::uint64_t, std::uint64_t>> progress;
+        std::vector<Stage> stages;
+        int reports = 0;
+        ISftpDebugProgressSession* observer = nullptr;
+        void observe() {
+            observer = dynamic_cast<ISftpDebugProgressSession*>(static_cast<ISftpSession*>(&session));
+            check(observer != nullptr, "debug progress extension");
+            observer->SetDebugProgress([this, owner = std::this_thread::get_id()](Stage stage) {
+                if (std::this_thread::get_id() != owner) std::abort();
+                ++reports;
+                if (stages.empty() || stages.back() != stage) stages.push_back(stage);
+            });
+        }
+        int stalled() const {
+            // Already stopped in the mock. Allow the actual throttle to expire,
+            // then prove retries alone do not renew either deadline.
+            const auto before = reports;
+            const auto bytes = progress.size();
+            std::this_thread::sleep_for(std::chrono::milliseconds(280));
+            for (int i = 0; i < 10; ++i) tick();
+            check(reports == before && progress.size() == bytes, "polling renewed deadline");
+            return before;
+        }
         int calls = 0, disconnected = 0, exits = 0, exitStatus = 0;
         Err result = Err::None, exitError = Err::None;
         std::string detail;
@@ -359,6 +407,7 @@ namespace fixture {
                                   [this](auto*) { ++disconnected; });
         }
         ~Test() {
+            if (observer && !disconnected) observer->SetDebugProgress({});
             session.Close();
             for (int n = 0; n < 100 && !disconnected; ++n)
                 tick();
@@ -385,10 +434,7 @@ namespace fixture {
     void linuxCases() {
         using Platform = eSftpDebugPlatform;
         const auto launcher = root + "/GameSproutDebugHost";
-        const auto server = root + "/Package/GameSproutServer";
-        const std::vector<SftpPublishFile> package{
-            {local, "GameSproutDebugHost", 3, hash}, {local, "Package/GameSproutServer", 3, hash},
-            {local, "data/GameSproutServer", 3, hash}, {local, "Package/file.so", 3, hash}};
+        const std::vector<SftpPublishFile> package{{local, "GameSproutDebugHost", 3, hash}};
         int queries = 0;
         Platform platform = Platform::Unknown;
         Err result = Err::None;
@@ -422,7 +468,6 @@ namespace fixture {
             nodes["/a/有 空格"] = {};
         };
         const auto executable = slots + "/" + hash + ".0700.";
-        const auto asset = slots + "/" + hash + ".0600.";
         auto release = [&](Test& t, const std::vector<SftpPublishFile>& manifest) {
             const int before = t.calls;
             t.progress.clear();
@@ -430,7 +475,7 @@ namespace fixture {
                       [&t](auto*, auto bytes, auto total) { t.progress.emplace_back(bytes, total); }),
                   "Linux publish request");
             pump([&] { return t.calls > before; });
-            check(t.calls == before + 1 && t.result == Err::None && nodes.contains(server), "Linux published");
+            check(t.calls == before + 1 && t.result == Err::None && nodes.contains(launcher), "Linux published");
             check(!t.progress.empty() && t.progress.back() == std::make_pair(t.transferred, t.transferred),
                   "last upload progress must equal completion even for zero bytes");
         };
@@ -480,18 +525,23 @@ namespace fixture {
         }
         {
             Test t;
+            t.observe();
             check(!publish(t), "query carried across sessions");
             prepare(t);
             auto invalid = package;
-            invalid[1]._RelativePath = "GameSproutServer";
-            check(!t.session.PublishTemporary(root, invalid, t.complete, {}), "server outside Package");
+            invalid[0]._RelativePath = "misnamed";
+            check(!t.session.PublishTemporary(root, invalid, t.complete, {}), "wrong launcher name");
+            invalid = package;
+            invalid[0]._Size = 0;
+            check(!t.session.PublishTemporary(root, invalid, t.complete, {}), "empty launcher");
+            invalid = package;
+            invalid.push_back({local, "data/file", 3, hash});
+            check(!t.session.PublishTemporary(root, invalid, t.complete, {}), "unexpected extra file");
+            check(!t.reports, "rejection or platform query reported deployment progress");
             check(publish(t), "Linux release");
             pump([&] { return t.calls; });
-            check(t.result == Err::None && t.transferred == 12 && nodes.at(root).mode == 0700 &&
-                      nodes.at(root + "/Package").mode == 0700 &&
-                      nodes.at(launcher).mode == 0700 && nodes.at(server).mode == 0700 &&
-                      nodes.at(root + "/data/GameSproutServer").mode == 0600 &&
-                      nodes.at(root + "/Package/file.so").mode == 0600, "Linux modes");
+            check(t.result == Err::None && t.transferred == 3 && nodes.at(root).mode == 0700 &&
+                      nodes.at(launcher).mode == 0700 && nodes.size() == 6, "Linux modes");
             check(!t.session.QueryDebugPlatform(reply), "probe while release active");
             hashZeroRead = hashZeroWrite = true;
             check(t.session.StartLauncher(t.line, t.exited), "Linux launch");
@@ -506,37 +556,32 @@ namespace fixture {
             check(t.exitError == Err::None && t.exitStatus == 17 && t.lines == std::vector<std::string>{"ready"},
                   "Linux exit");
             cleanup(t);
-            check(uploaded == 12 && returned == 4 && borrowed == 0 && nodes.size() == 8 &&
-                  nodes.at(cache).mode == 0700 && nodes.at(slots).mode == 0700, "cold cache inventory");
-            for (const auto* suffix : {"0", "1"})
-                check(nodes.at(executable + suffix).mode == 0700 && nodes.at(asset + suffix).mode == 0600,
-                      "duplicate digest modes or ordinals");
+            check(t.stages == std::vector<Stage>{Stage::CacheCheck, Stage::Upload, Stage::Verify,
+                                                Stage::Launch, Stage::Cleanup}, "Linux deployment stages");
+            check(uploaded == 3 && returned == 1 && borrowed == 0 && nodes.size() == 5 &&
+                  nodes.at(cache).mode == 0700 && nodes.at(slots).mode == 0700 &&
+                  nodes.at(executable + "0").mode == 0700, "cold host cache");
             release(t, package);
-            check(uploaded == 12 && t.transferred == 0 && borrowed == 4 && !nodes.contains(executable + "0") &&
-                  nodes.at(launcher).data == "abc" && nodes.at(server).mode == 0700, "warm cache reuse");
+            check(uploaded == 3 && t.transferred == 0 && borrowed == 1 && !nodes.contains(executable + "0") &&
+                  nodes.at(launcher).data == "abc" && nodes.at(launcher).mode == 0700, "warm cache reuse");
             cleanup(t);
             auto delta = package;
-            delta.back() = {changed, "Package/file.so", 3, xyzHash};
+            delta.front() = {changed, "GameSproutDebugHost", 3, xyzHash};
             release(t, delta);
-            check(uploaded == 15 && t.transferred == 3 && borrowed == 7 && nodes.at(root + "/Package/file.so").data == "xyz",
-                  "single changed payload");
+            check(uploaded == 6 && t.transferred == 3 && borrowed == 1 && nodes.at(launcher).data == "xyz",
+                  "changed launcher");
             cleanup(t);
-            check(nodes.at(slots + "/" + xyzHash + ".0600.0").data == "xyz", "delta cache");
+            check(nodes.at(slots + "/" + xyzHash + ".0700.0").data == "xyz", "new launcher cache");
         }
         {
             Test t;
             prepare(t);
             release(t, package);
             cleanup(t);
-            nodes.erase(executable + "0"); // first transfer is a known miss
-            concurrentClaim = executable + "1"; // a second miss after 3/3
+            concurrentClaim = executable + "0";
             release(t, package);
-            bool seenEarlierTotal = false;
-            for (const auto& [bytes, total] : t.progress)
-                if (bytes == 3 && total == 3) seenEarlierTotal = true;
-            check(t.transferred == 6 && seenEarlierTotal &&
-                      t.progress.back().first == 6 && t.progress.back().second == 6,
-                  "concurrent claim must update the denominator after an earlier 100 percent");
+            check(t.transferred == 3 && borrowed == 0 && uploaded == 6 && t.progress.back().second == 3,
+                  "concurrent claim must update the denominator");
             cleanup(t);
         }
         {
@@ -545,6 +590,8 @@ namespace fixture {
             release(t, package);
             cleanup(t);
             auto beginHot = [&] {
+                t.observe();
+                t.stages.clear();
                 t.progress.clear();
                 pauseScan = true;
                 scanning = false;
@@ -552,53 +599,213 @@ namespace fixture {
                           [&t](auto*, auto bytes, auto total) { t.progress.emplace_back(bytes, total); }),
                       "watchdog publish request");
                 pump([] { return scanning; });
-            };
-            auto hold = [&] {
-                const auto before = t.progress.size();
-                std::this_thread::sleep_for(std::chrono::milliseconds(280));
-                for (int i = 0; i < 10; ++i) tick();
-                check(t.progress.size() == before, "stalled request faked progress");
+                check(t.stages == std::vector<Stage>{Stage::CacheCheck}, "missing cache stage before scan");
             };
             beginHot();
-            hold();
+            const auto beforeScan = t.stalled();
             pauseScan = false;
             pauseDigest = true;
             pump([] { return verifying; });
-            check(!t.progress.empty() && !t.progress.back().first && t.progress.back().second == 12,
+            check(t.reports == beforeScan + 1 && t.stages.size() == 1, "cache work did not resume or throttle");
+            check(!t.progress.empty() && !t.progress.back().first && t.progress.back().second == 3,
                   "real cache scan failed to report zero bytes");
-            hold();
+            t.stalled();
             pauseDigest = false;
             waitRename = true;
             pump([] { return renamePending; });
             check(!t.progress.back().first && !t.progress.back().second, "digest hit must report 0/0");
             const auto beforeLoan = t.progress.size();
-            hold();
+            check(t.stages == std::vector<Stage>{Stage::CacheCheck, Stage::Upload}, "hot staging boundary");
+            const auto staged = t.stalled();
             waitRename = renamePending = false;
-            pauseNextLoan = true;
+            pauseCommit = true;
             pump([] { return renamePending; });
             check(t.progress.size() == beforeLoan + 1 && !t.progress.back().first && !t.progress.back().second,
                   "successful loan must repeat 0/0, throttled");
-            hold();
-            waitRename = false;
+            check(t.reports == staged + 1 && t.stages.size() == 2, "loan must advance Upload without bytes");
+            t.stalled();
+            pauseCommit = false;
             pump([&] { return t.calls == 3; });
-            check(t.result == Err::None && !t.transferred && uploaded == 12 && !downloaded &&
+            check(t.result == Err::None && !t.transferred && uploaded == 3 && !downloaded &&
                       !t.progress.back().first && !t.progress.back().second, "hot progress bytes");
             cleanup(t);
-            // An early 0/12 cannot suppress final 0/0 just because offset is unchanged.
+            // An early 0/3 cannot suppress final 0/0 just because offset is unchanged.
             beginHot();
-            hold();
+            t.stalled();
             pauseScan = false;
             pump([&] { return t.calls == 5; });
-            check(t.result == Err::None && t.progress.size() >= 2 && t.progress.front().second == 12 &&
+            check(t.result == Err::None && t.progress.size() >= 2 && t.progress.front().second == 3 &&
                       !t.progress.back().first && !t.progress.back().second, "stale final denominator");
             cleanup(t);
+        }
+        {
+            Test t;
+            prepare(t);
+            release(t, package);
+            t.observe();
+            pausePath = launcher;
+            check(t.session.StartLauncher(t.line, t.exited), "observe launch");
+            pump([] { return pausedStat; });
+            check(t.stages == std::vector<Stage>{Stage::Verify}, "no verification before launcher LSTAT");
+            const auto inventory = t.stalled();
+            pausePath.clear();
+            pauseDigest = true;
+            pump([] { return verifying; });
+            check(t.reports == inventory + 1 && t.stages.size() == 1, "inventory advancement");
+            const auto digest = t.stalled();
+            pauseDigest = false;
+            pauseExec = true;
+            pump([&] { return command == "'" + launcher + "'"; });
+            check(t.reports == digest + 2 && t.stages == std::vector<Stage>{Stage::Verify, Stage::Launch},
+                  "digest progress followed immediately by first exec");
+            const auto launched = t.stalled();
+            pauseExec = false;
+            output = {"ready\n"};
+            closed = true;
+            pump([&] { return t.exits; });
+            check(t.reports == launched && t.exitError == Err::None, "exec retries or stdout reported progress");
+            waitRename = true;
+            check(t.session.CleanupTemporary(t.complete), "observe return");
+            pump([] { return renamePending; });
+            check(t.stages.back() == Stage::Cleanup, "cleanup reused Verify");
+            const auto returning = t.stalled();
+            waitRename = false;
+            pump([&] { return t.calls == 2; });
+            check(t.reports == returning + 1 && t.stages.size() == 3 && returned == 1 &&
+                  t.result == Err::None, "return did not advance cleanup");
+        }
+        const auto streamOf = [](Test& t) {
+            auto* stream = dynamic_cast<ISftpDebugStreamSession*>(static_cast<ISftpSession*>(&t.session));
+            check(stream != nullptr, "missing launcher stream capability");
+            return stream;
+        };
+        {
+            std::vector<int> order;
+            Test t;
+            prepare(t);
+            release(t, package);
+            auto* stream = streamOf(t);
+            auto rejected = [&](bool) { order.push_back(-1); };
+            check(!stream->WriteLauncher("x", rejected), "write before launch");
+            pauseExec = true;
+            check(t.session.StartLauncher(t.line, t.exited), "launcher stream");
+            check(!stream->WriteLauncher({}, rejected) && !stream->WriteLauncher("x", {}) &&
+                      !stream->WriteLauncher(std::string(262145, 'a'), rejected), "stream input bounds");
+            std::string bytes(262144, '\0');
+            for (std::size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<char>(i);
+            const auto owner = std::this_thread::get_id();
+            const auto first = [&](bool done) {
+                order.push_back(done && std::this_thread::get_id() == owner ? 1 : -1);
+                if (!stream->WriteLauncher("z", [&](bool ok) { order.push_back(ok ? 2 : -1); }))
+                    order.push_back(-2);
+            };
+            check(t.session.SendLauncherLine("a") && stream->WriteLauncher(bytes, first) &&
+                      t.session.SendLauncherLine("b"), "queue before exec");
+            check(!stream->WriteLauncher("x", rejected), "overlapping writes");
+            pump([] { return !command.empty(); });
+            check(input.empty() && order.empty(), "sent before exec");
+            quantum = 32768;
+            stall = true;
+            pauseExec = false;
+            output = {"ack\n"};
+            pump([&] { return !t.lines.empty(); });
+            check(t.lines.front() == "ack" && order.empty() && input.empty(), "ACK during backpressure");
+            tick();
+            check(retryScheduled, "no retry for a silent SSH window adjustment");
+            stall = false;
+            zeroInput = true;
+            pump([&] { return order.size() >= 2; });
+            check(order == std::vector<int>{1, 2} && input == "a\n" + bytes + "b\nz",
+                  "binary write boundaries, callbacks and reentry");
+            closed = true;
+            pump([&] { return t.exits; });
+            check(!stream->WriteLauncher("x", rejected) && order.size() == 2, "write after exit");
+            cleanup(t);
+        }
+        {
+            int completed = 0, firstAck = -1;
+            std::function<void(bool)> next;
+            Test t;
+            prepare(t);
+            release(t, package);
+            auto* stream = streamOf(t);
+            check(t.session.StartLauncher([&](auto*, const auto& line) {
+                if (line == "ack") firstAck = completed;
+            }, t.exited), "continuous stream");
+            pump([] { return execs == 2; });
+            continuous = true;
+            quantum = 64;
+            constexpr auto blocks = 500;
+            next = [&](bool done) {
+                if (!done) { completed = -1; return; }
+                ++completed;
+                if (completed == 1) output = {"ack\n"};
+                if (completed < blocks && !stream->WriteLauncher("data", next)) completed = -1;
+            };
+            check(stream->WriteLauncher("data", next) && completed < blocks, "unbounded synchronous drive");
+            pump([&] { return completed == blocks || completed < 0; });
+            check(firstAck == 1 && completed == blocks && input.size() == 4 * blocks,
+                  "stdout starved by continuous writes");
+            closed = true;
+            pump([&] { return t.exits; });
+            cleanup(t);
+        }
+        for (int failure = 0; failure < 6; ++failure) {
+            std::vector<int> order;
+            Test t;
+            prepare(t);
+            release(t, package);
+            auto* stream = streamOf(t);
+            check(t.session.StartLauncher(t.line, [&](auto* s, Err err, int status, const std::string& msg) {
+                order.push_back(2);
+                t.exited(s, err, status, msg);
+            }), "start interrupted stream");
+            pump([] { return execs == 2; });
+            stall = true;
+            check(stream->WriteLauncher("abcdef", [&](bool ok) {
+                order.push_back(ok ? -1 : 1);
+                throw std::runtime_error("callback may throw");
+            }), "start interrupted write");
+            if (failure == 0) check(t.session.CancelLauncher(), "cancel pending write");
+            if (failure == 1) t.session.Close();
+            if (failure == 2) failInput = true;
+            if (failure == 3) closed = true;
+            if (failure == 4) disconnect();
+            if (failure == 5) {
+                check(t.session.CancelLauncher(), "begin cancel timeout");
+                auto expire = timeout;
+                expire();
+            }
+            stall = failure == 3;
+            pump([&] { return t.exits; });
+            check(order == std::vector<int>{1, 2} && t.exits == 1, "pending completion must precede exit once");
+            if (failure == 1 || failure >= 4) pump([&] { return t.disconnected; });
+            else cleanup(t);
+        }
+        {
+            int completed = 0;
+            Test t;
+            prepare(t);
+            release(t, package);
+            auto* stream = streamOf(t);
+            check(t.session.StartLauncher(t.line, t.exited), "close on write");
+            check(stream->WriteLauncher(std::string("\0\n", 2), [&](bool ok) {
+                completed += ok ? 1 : -1;
+                t.session.Close();
+            }), "close reentry");
+            pump([&] { return t.disconnected; });
+            check(completed == 1 && input == std::string("\0\n", 2) && t.exits == 1 &&
+                      !nodes.contains(root), "reentrant Close lost completion or cleanup");
         }
         for (const unsigned code : {14u, 15u, 4u}) {
             Test t;
             prepare(t);
+            t.observe();
             writeFailure = code;
             check(publish(t), "failed Linux write request");
             pump([&] { return t.calls; });
+            check(t.stages == std::vector<Stage>{Stage::CacheCheck, Stage::Upload, Stage::Cleanup},
+                  "failed staging did not report rollback");
             check(t.result == Err::WriteFailed && !nodes.contains(root) && t.transferred == 0 &&
                       t.detail.find("SFTP error=" + std::to_string(code)) != std::string::npos &&
                       (t.detail.find("No space") != std::string::npos) == (code == 14) &&
@@ -609,10 +816,10 @@ namespace fixture {
             prepare(t);
             release(t, package);
             cleanup(t);
-            nodes.at(asset + "0").data = "xyz";
+            nodes.at(executable + "0").data = "xyz";
             release(t, package);
-            check(t.transferred == 3 && uploaded == 15 && borrowed == 3 &&
-                      nodes.at(asset + "0").data == "xyz", "corruption should only miss one slot");
+            check(t.transferred == 3 && uploaded == 6 && borrowed == 0 &&
+                      nodes.at(executable + "0").data == "xyz", "bad digest was reused");
             cleanup(t);
         }
         {
@@ -631,24 +838,25 @@ namespace fixture {
             nodes[cache] = nodes[slots] = {};
             nodes[executable + "0"] = {LIBSSH2_SFTP_S_IFREG, "xyz", 0700};
             release(t, package);
-            check(uploaded == 12 && nodes.at(launcher).data == "abc" && batches > 0,
+            check(uploaded == 3 && nodes.at(launcher).data == "abc" && batches > 0,
                   "same-size corrupt cache was trusted");
-            nodes[asset + "0"] = {LIBSSH2_SFTP_S_IFREG, "xyz", 0600};
             cleanup(t);
-            check(nodes.at(executable + "0").data == "xyz" && nodes.at(asset + "0").data == "xyz",
+            check(nodes.at(executable + "0").data == "xyz",
                   "occupied slots overwritten");
         }
         {
             Test t;
             prepare(t);
             release(t, package);
-            nodes.at(server).data = "xyz";
-            check(t.session.StartLauncher(t.line, t.exited), "modified server launch request");
+            t.observe();
+            nodes.at(launcher).data = "xyz";
+            check(t.session.StartLauncher(t.line, t.exited), "modified launcher launch request");
             pump([&] { return t.exits; });
-            check(execs == 1 && t.exitError == Err::ReadFailed, "executed with modified server");
+            check(execs == 1 && t.exitError == Err::ReadFailed, "executed with modified launcher");
+            check(t.stages == std::vector<Stage>{Stage::Verify}, "bad digest reported launch");
             check(t.session.CleanupTemporary(t.complete), "modified release cleanup");
             pump([&] { return t.calls == 2; });
-            check(t.result == Err::CleanupFailed && nodes.at(server).data == "xyz" && returned == 0,
+            check(t.result == Err::CleanupFailed && nodes.at(launcher).data == "xyz" && returned == 0,
                   "modified release removed or returned");
         }
         {
@@ -662,22 +870,19 @@ namespace fixture {
             t.session.Close();
             waitRename = false;
             pump([&] { return t.disconnected; });
-            check(t.calls == 3 && t.result == Err::Cancelled && nodes.size() == 8 &&
-                  borrowed > 0 && returned == 4 + borrowed && !nodes.contains(root),
+            check(t.calls == 3 && t.result == Err::Cancelled && nodes.size() == 5 &&
+                  borrowed > 0 && returned == 1 + borrowed && !nodes.contains(root),
                   "cancelled borrow not returned");
         }
         {
             Test t;
             prepare(t);
-            auto many = package;
-            for (int i = 0; i < 65; ++i)
-                many.push_back({local, "data/有 空格;$()" + std::to_string(i), 3, hash});
-            release(t, many);
-            cleanup(t);
-            release(t, many);
-            check(uploaded == 3 * many.size() && borrowed == int(many.size()) && largestBatch > 1 &&
-                  batches >= 4 && execs == 1, "multi-batch reuse or unexpected exec");
-            cleanup(t);
+            release(t, package);
+            nodes[root + "/foreign"] = {};
+            check(t.session.CleanupTemporary(t.complete), "foreign directory cleanup");
+            pump([&] { return t.calls == 2; });
+            check(t.result == Err::CleanupFailed && nodes.contains(root + "/foreign") && nodes.contains(root),
+                  "removed unexpected directory");
         }
         for (const auto* component : {"/a", "/ab"}) {
             Test t;
@@ -711,7 +916,7 @@ namespace fixture {
             link = "/a";
             check(t.session.CleanupTemporary(t.complete), "Linux changed parent");
             pump([&] { return t.calls == 2; });
-            check(t.result == Err::CleanupFailed && nodes.contains(server) && !removed &&
+            check(t.result == Err::CleanupFailed && nodes.contains(launcher) && !removed &&
                       t.detail.find("\ndestination=" + root) != std::string::npos, "unsafe cleanup");
         }
     }
@@ -719,14 +924,20 @@ namespace fixture {
         linuxCases();
         {
             Test t;
+            t.observe();
+            pauseWrite = true;
             waitRename = true;
             check(t.session.PublishTemporary(dest, t.files, t.complete,
                       [&t](auto*, auto bytes, auto total) { t.progress.emplace_back(bytes, total); }),
                   "Windows progress request");
+            pump([] { return writing; });
+            const auto beforeWrite = t.stalled();
+            pauseWrite = false;
             pump([] { return renamePending; });
+            check(t.stages == std::vector<Stage>{Stage::Upload} && t.reports == beforeWrite + 1,
+                  "write did not resume Upload after backpressure");
             const auto before = t.progress.size();
-            std::this_thread::sleep_for(std::chrono::milliseconds(280));
-            tick();
+            t.stalled();
             waitRename = false;
             pump([&] { return t.calls; });
             check(t.result == Err::None && t.transferred == 6 && before && t.progress.size() == before &&
@@ -765,6 +976,7 @@ namespace fixture {
         }
         {
             Test t;
+            t.observe();
             check(!t.session.StartLauncher(t.line, t.exited) && !t.session.CleanupTemporary(t.complete),
                   "no ownership");
             auto invalid = t.files;
@@ -776,9 +988,11 @@ namespace fixture {
                   "manual deployment accepted");
             t.session.Close();
             check(nodes.contains(host) && !removed, "manual deployment removed");
+            check(!t.reports, "ordinary publish reported debug progress");
         }
         {
             Test t;
+            t.observe();
             t.publish();
             check(t.session.StartLauncher(t.line, t.exited), "launch");
             check(!t.session.CleanupTemporary(t.complete), "cleanup while launching");
@@ -798,6 +1012,44 @@ namespace fixture {
                   "stdout or exit");
             check(!t.session.StartLauncher(t.line, t.exited) && execs == 1, "double launch");
             t.clean();
+            check(t.stages == std::vector<Stage>{Stage::Upload, Stage::Verify, Stage::Launch, Stage::Cleanup},
+                  "Windows stages");
+        }
+        {
+            Test t;
+            t.observe();
+            int first = 0, replacement = 0, afterClear = 0;
+            bool cancelled = false;
+            t.observer->SetDebugProgress([&](Stage stage) {
+                if (stage == Stage::Upload) ++first;
+                t.observer->SetDebugProgress([&](Stage next) {
+                    if (cancelled) ++afterClear;
+                    if (next != Stage::Verify) return;
+                    ++replacement;
+                    t.observer->SetDebugProgress({});
+                    cancelled = t.session.CancelLauncher();
+                });
+                throw std::runtime_error("observer failure");
+            });
+            t.publish();
+            check(t.session.StartLauncher(t.line, t.exited), "cancel from verification");
+            pump([&] { return t.exits; });
+            t.clean();
+            check(first == 1 && replacement == 1 && cancelled && t.exits == 1 && t.exitError == Err::Cancelled &&
+                  !execs && !t.reports && !afterClear, "observer replacement, unsubscribe or cancellation");
+        }
+        {
+            Test t;
+            t.observe();
+            int notifications = 0;
+            t.observer->SetDebugProgress([&](Stage) {
+                ++notifications;
+                t.session.Close();
+            });
+            t.begin();
+            pump([&] { return t.disconnected; });
+            check(notifications == 1 && t.calls == 1 && t.result == Err::Cancelled && nodes.size() == 3,
+                  "close from stage callback");
         }
         {
             Test t;
@@ -879,6 +1131,8 @@ namespace fixture {
             t.publish();
             stall = true;
             check(t.session.StartLauncher(t.line, t.exited), "launch for stdin pressure");
+            auto* stream = dynamic_cast<ISftpDebugStreamSession*>(static_cast<ISftpSession*>(&t.session));
+            check(stream && !stream->WriteLauncher("x", [](bool) { std::abort(); }), "binary write to Windows");
             pump([] { return execs; });
             check(t.session.SendLauncherLine(std::string(32767, 'a')) &&
                       t.session.SendLauncherLine(std::string(32767, 'b')) && !t.session.SendLauncherLine(""),
