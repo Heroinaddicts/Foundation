@@ -1,6 +1,10 @@
 #define FOUNDATION_UTILS_SAFE_MEMORY_BUILD
 #include "SafeMemory.hpp"
 
+#if defined(__APPLE__)
+#include "SafeString-Posix.hpp"
+#endif
+
 #define FOUNDATION_UTILS_SAFE_SYSTEM_BUILD
 #include "SafeSystem.hpp"
 

@@ -55,8 +55,9 @@ namespace Foundation {
         bool _Hidden = true;
         bool _CaptureOutput = false;
         // Keeps the child inside the Foundation owner's lifetime boundary.
-        // Windows uses a kill-on-close Job Object; Linux uses a parent-death
-        // signal. Normal callers must still request an orderly shutdown first.
+        // Windows uses a kill-on-close Job Object. Linux uses a parent-death
+        // signal. macOS monitors the owner pipe and terminates the child process
+        // group on owner loss or leader exit. Request orderly shutdown first.
         bool _TerminateWithOwner = false;
     };
 

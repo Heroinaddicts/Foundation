@@ -10,14 +10,11 @@ namespace Foundation {
     }
 
     Tcper* Tcper::Create(Net* owner, int socket, const std::string& host, const UInt16 port, bool active, ITcpSession* const session, const int size) {
-        if (!owner) {
+        if (!owner || (active && !session)) {
             return nullptr;
         }
         Tcper* tcper = nullptr;
         if (active) {
-            const int hostlen = host.size() + 1;
-            char* temp = (char*)alloca(hostlen);
-            SafeMemory::Memcpy(temp, hostlen, host.c_str(), hostlen);
             std::string ip;
             if (!GetIpByHost(host.c_str(), ip)) {
                 session->OnTcpSessionEvent(eTcpSessionEvent::Connectfaild);
@@ -58,10 +55,7 @@ namespace Foundation {
             }
             else {
                 tcper = new (std::nothrow) Tcper(owner, sock, host, port, active, size);
-                Associat* at = tcper ? new (std::nothrow) Associat(eCompletion::doConnect, tcper) : nullptr;
-                if (!tcper || !at) {
-                    delete at;
-                    delete tcper;
+                if (!tcper) {
                     CLOSE_SOCKET(sock);
                     session->OnTcpSessionEvent(eTcpSessionEvent::Connectfaild);
                     return nullptr;
@@ -70,11 +64,10 @@ namespace Foundation {
                 // logical session. Keep the reverse link valid so timeout or
                 // destruction can cancel the transport while EINPROGRESS.
                 tcper->CorrelateTcpSession(session);
-                if (ERROR_SOCKET == owner->AddKqueueWrite(sock, (void*)at)) {
+                if (ERROR_SOCKET == owner->AddKqueueWrite(sock, (void*)&tcper->_ConnectAssociat)) {
                     tcper->CorrelateTcpSession(nullptr);
                     CLOSE_SOCKET(sock);
                     session->OnTcpSessionEvent(eTcpSessionEvent::Connectfaild);
-                    delete at;
                     delete tcper;
                     return nullptr;
                 }
@@ -109,32 +102,23 @@ namespace Foundation {
     }
 
     void Tcper::ProcessData(const TcpSessionDispatchHandle& dispatchHandle) {
-        if (!_IsClosed.load(std::memory_order_acquire)) {
-            if (dispatchHandle) {
-                while (
-                    !_IsClosed.load(std::memory_order_acquire)
-                    && _RecvBuffer.Read([&](const void* const data, const UInt32 size) {
-                        int consumed = 0;
-                        return ITcpSession::DispatchReceive(
-                            dispatchHandle,
-                            data,
-                            static_cast<int>(size),
-                            OUT consumed
-                        ) ? consumed : 0;
-                    })
-                ) {}
-            }
-        }
+        // EOF closes the socket on the worker before the owner drains its
+        // queued receive. A detached session must still stop delivery immediately.
+        while (dispatchHandle && GetTcpSessionDispatch() == dispatchHandle
+            && _RecvBuffer.Read([&](const void* const data, const UInt32 size) {
+                int consumed = 0;
+                return ITcpSession::DispatchReceive(dispatchHandle, data,
+                    static_cast<int>(size), OUT consumed) ? consumed : 0;
+            })) {}
     }
 
-    void Tcper::OnCompleter(Associat* at, const eCompletion type, const struct kevent& kev)
+    void Tcper::OnCompleter(Associat*, const eCompletion type, const struct kevent& kev)
     {
         if (_IsClosed.load(std::memory_order_acquire))
             return;
 
         switch (type) {
         case eCompletion::doConnect: {
-            delete at;
             socklen_t len = sizeof(int);
             _Owner->DeleteKqueueEvent(_Sock, EVFILT_WRITE);
             if ((kev.flags & (EV_ERROR | EV_EOF)) || ERROR_SOCKET == SetTcpNoDelay(_Sock)) {
@@ -176,7 +160,7 @@ namespace Foundation {
             break;
         }
         case eCompletion::doIO: {
-            if (kev.flags & (EV_ERROR | EV_EOF)) {
+            if ((kev.flags & EV_ERROR) || ((kev.flags & EV_EOF) && kev.filter != EVFILT_READ)) {
                 {
                     AUTO_LOCK(_Lock);
                     if (!_IsClosed.load(std::memory_order_acquire)) {
@@ -194,25 +178,19 @@ namespace Foundation {
             else {
                 if (kev.filter == EVFILT_READ) {
                     bool isRecv = false, isDisconnect = false;
-                    int len = 0;
-                    do {
-                        len = recv(_Sock, _RecvTemp, sizeof(_RecvTemp), 0);
-                        if (len < 0 && (EAGAIN == errno || EWOULDBLOCK == errno)) {
-                            break;
-                        }
-
+                    for (;;) {
+                        const auto len = recv(_Sock, _RecvTemp, sizeof(_RecvTemp), 0);
                         if (len > 0) {
-                            _RecvBuffer.Write(_RecvTemp, len, __FILE__, __LINE__);
+                            _RecvBuffer.Write(_RecvTemp, static_cast<int>(len), __FILE__, __LINE__);
                             isRecv = true;
+                            continue;
                         }
+                        if (len < 0 && errno == EINTR) continue;
+                        isDisconnect = len == 0 || (errno != EAGAIN && errno != EWOULDBLOCK);
+                        break;
+                    }
 
-                        if (len == 0) {
-                            isDisconnect = true;
-                        }
-
-                    } while (len > 0);
-
-                    if (isRecv && !isDisconnect) {
+                    if (isRecv) {
                         AUTO_LOCK(_Lock);
                         NetEvent* ev = txnew NetEvent(eNetEventType::Recv);
                         ev->_Tcper = this;
@@ -240,7 +218,7 @@ namespace Foundation {
                 ) {
                     if (_SendBuffer.GetDataSize() > 0) {
                         _SendBuffer.Read([&](const void* const data, const UInt32 size) {
-                            int len = ::send(_Sock, data, size, 0);
+                            int len = ::send(_Sock, data, size, MSG_NOSIGNAL);
                             if (len < 0 && (EAGAIN == errno || EWOULDBLOCK == errno || EINTR == errno)) {
                                 return 0;
                             }

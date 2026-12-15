@@ -33,6 +33,8 @@
 #include <unistd.h>
 #if defined(__linux__)
 #include <sys/prctl.h>
+#elif defined(__APPLE__)
+#include "MacProcess.h"
 #endif
 #endif
 
@@ -730,6 +732,29 @@ namespace Foundation {
             });
             return true;
 #else
+            std::vector<std::string> arguments;
+            arguments.reserve(startInfo._Arguments.size() + 1);
+            arguments.push_back(startInfo._Executable);
+            arguments.insert(arguments.end(), startInfo._Arguments.begin(), startInfo._Arguments.end());
+            std::vector<char*> argumentPointers;
+            argumentPointers.reserve(arguments.size() + 1);
+            for (std::string& argument : arguments) {
+                argumentPointers.push_back(argument.data());
+            }
+            argumentPointers.push_back(nullptr);
+
+#if defined(__APPLE__)
+            std::vector<std::string> storage;
+            std::vector<char*> environment;
+            if (!MacProcess::ValidText(startInfo._Executable)
+                || !MacProcess::ValidText(startInfo._WorkingDirectory)
+                || !std::all_of(startInfo._Arguments.begin(), startInfo._Arguments.end(), MacProcess::ValidText)
+                || !MacProcess::PrepareEnvironment(startInfo, storage, environment)) {
+                SetError(error, eSystemErrorCode::InvalidArgument, 0,
+                    "Invalid process text or child environment variable.");
+                return false;
+            }
+#endif
             int standardOutputPipe[2]{-1, -1};
             int standardErrorPipe[2]{-1, -1};
             if (startInfo._CaptureOutput
@@ -751,17 +776,20 @@ namespace Foundation {
                 return false;
             }
 
-            std::vector<std::string> arguments;
-            arguments.reserve(startInfo._Arguments.size() + 1);
-            arguments.push_back(startInfo._Executable);
-            arguments.insert(arguments.end(), startInfo._Arguments.begin(), startInfo._Arguments.end());
-            std::vector<char*> argumentPointers;
-            argumentPointers.reserve(arguments.size() + 1);
-            for (std::string& argument : arguments) {
-                argumentPointers.push_back(argument.data());
+#if defined(__APPLE__)
+            pid_t processId = -1;
+            const int code = MacProcess::Spawn(startInfo, argumentPointers.data(), environment.data(),
+                standardOutputPipe[1], standardErrorPipe[1], processId, _OwnerWriter, _MonitorPid);
+            if (code) {
+                if (startInfo._CaptureOutput) {
+                    for (int fd : standardOutputPipe) close(fd);
+                    for (int fd : standardErrorPipe) close(fd);
+                }
+                SetError(error, eSystemErrorCode::ProcessLaunchFailed, code,
+                    BuildPosixProcessError("posix_spawn failed.", startInfo, code));
+                return false;
             }
-            argumentPointers.push_back(nullptr);
-
+#else
             const pid_t processId = fork();
             if (processId < 0) {
                 const int platformCode = errno;
@@ -806,10 +834,14 @@ namespace Foundation {
                 execv(startInfo._Executable.c_str(), argumentPointers.data());
                 _exit(127);
             }
+#endif
 
             _NativeProcessId = processId;
             _ProcessId = static_cast<UInt64>(processId);
             _Running.store(true, std::memory_order_release);
+#if defined(__APPLE__)
+            try {
+#endif
             if (startInfo._CaptureOutput) {
                 close(standardOutputPipe[1]);
                 close(standardErrorPipe[1]);
@@ -822,6 +854,20 @@ namespace Foundation {
             }
             _WaitThread = std::thread([this]() {
                 int status = 0;
+#if defined(__APPLE__)
+                // Keep the PID reserved while stopping the group and excluding
+                // concurrent Terminate calls. Pipe readers may finish later.
+                siginfo_t exitStatus{};
+                while (waitid(P_PID, _NativeProcessId, &exitStatus, WEXITED | WNOWAIT) < 0
+                    && errno == EINTR) {}
+                {
+                    std::lock_guard<std::mutex> lock(_ProcessMutex);
+                    _Running.store(false, std::memory_order_release);
+                }
+                if (_OwnerWriter >= 0) {
+                    MacProcess::FinishMacOwnerMonitor(_OwnerWriter, _MonitorPid);
+                }
+#endif
                 while (waitpid(_NativeProcessId, &status, 0) < 0 && errno == EINTR) {
                 }
                 if (_OutputThread.joinable()) {
@@ -845,6 +891,20 @@ namespace Foundation {
                     });
                 }
             });
+#if defined(__APPLE__)
+            } catch (...) {
+                // No waiter owns cleanup if construction of any worker failed.
+                if (startInfo._CaptureOutput) {
+                    if (!_OutputThread.joinable()) close(standardOutputPipe[0]);
+                    if (!_ErrorThread.joinable()) close(standardErrorPipe[0]);
+                }
+                kill(processId, SIGKILL);
+                if (_OwnerWriter >= 0) MacProcess::FinishMacOwnerMonitor(_OwnerWriter, _MonitorPid);
+                while (waitpid(processId, nullptr, 0) < 0 && errno == EINTR) {}
+                _Running.store(false, std::memory_order_release);
+                throw;
+            }
+#endif
             return true;
 #endif
         }
@@ -858,6 +918,9 @@ namespace Foundation {
         }
 
         bool Terminate(SystemError* const error) override {
+#if defined(__APPLE__)
+            std::lock_guard<std::mutex> lock(_ProcessMutex);
+#endif
             if (error) {
                 *error = {};
             }
@@ -873,7 +936,12 @@ namespace Foundation {
             }
             return true;
 #else
+#if defined(__APPLE__)
+            // Release joins the waiter. A child may ignore SIGTERM indefinitely.
+            if (kill(_NativeProcessId, SIGKILL) != 0) {
+#else
             if (kill(_NativeProcessId, SIGTERM) != 0) {
+#endif
                 SetError(error, eSystemErrorCode::PlatformFailure, errno, "kill failed.");
                 return false;
             }
@@ -941,6 +1009,7 @@ namespace Foundation {
             std::array<char, 4096> buffer{};
             while (true) {
                 const ssize_t readSize = read(descriptor, buffer.data(), buffer.size());
+                if (readSize < 0 && errno == EINTR) continue;
                 if (readSize <= 0) {
                     break;
                 }
@@ -957,6 +1026,11 @@ namespace Foundation {
             close(descriptor);
         }
 
+#if defined(__APPLE__)
+        std::mutex _ProcessMutex;
+        int _OwnerWriter = -1;
+        pid_t _MonitorPid = -1;
+#endif
         pid_t _NativeProcessId = -1;
 #endif
         System* _Owner = nullptr;

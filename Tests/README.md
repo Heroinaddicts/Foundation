@@ -39,3 +39,47 @@ c++ -std=c++20 -g -fsanitize=address,undefined -fvisibility=hidden -dynamiclib \
 ./Tests/ManualOwnership.check ./Tests/SessionModule.check.dylib
 rm Tests/SessionModule.check.dylib
 ```
+
+On macOS, run the detached process check from the Foundation directory:
+
+```sh
+(
+  set -e
+  TMPDIR="$(mktemp -d "$PWD/.detached.XXXXXXXX")"
+  export TMPDIR
+  trap 'rm -f "$TMPDIR/check"; rmdir "$TMPDIR"' EXIT
+  clang++ -std=c++20 -DFOUNDATION_MACOS -I Utils Tests/MacDetachedProcess.cpp \
+    Utils/FoundationUtils.cpp -liconv -o "$TMPDIR/check"
+  "$TMPDIR/check"
+)
+```
+
+The child verifies its session, working directory and literal UTF-8 arguments.
+The parent checks PID reporting, reaping and launch errors. macOS ignores the
+Windows console option and routes standard streams to `/dev/null`.
+
+### Standalone macOS checks
+
+Configure from the Foundation directory with a fresh, private build directory
+and the dependency root containing the installed vcpkg prefix. The tests are
+opt-in and do not change parent project builds.
+
+```sh
+cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release \
+  -DFOUNDATION_BIN_DIR="$build/bin" -DFOUNDATION_DEPS_DIR="$deps" \
+  -DFOUNDATION_AUTO_INSTALL_THIRD_PARTY=OFF -DFOUNDATION_BUILD_MAC_CHECKS=ON
+cmake --build "$build" --parallel 3
+ctest --test-dir "$build" --output-on-failure
+```
+
+`FoundationMacPlatform` loads the actual dylib. Exit codes identify the failing
+stage. Code 1 covers host counters, executable path and encoding, 2 covers
+temporary storage, 3 covers loading and startup, 4 covers managed processes and
+IPC, 5 covers file events and mapping, 6 covers TCP data at EOF, 7 covers timers,
+8 covers the release symbol and 9 covers abrupt owner exit. The owner test uses
+a short-lived child and deliberately bypasses normal cleanup in its parent.
+The macOS owner monitor uses a private pipe and a fixed system shell command
+with a numeric process group ID. Descendants that leave the group are outside
+this lifetime boundary.
+
+`FoundationMacDetachedProcess` runs the independent launch check described above.

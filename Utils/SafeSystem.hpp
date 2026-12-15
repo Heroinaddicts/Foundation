@@ -160,6 +160,11 @@ namespace FoundationUtils {
 #if defined(_WIN32)
 #include <windows.h>
 #elif defined(__APPLE__)
+#include <cerrno>
+#include <dispatch/dispatch.h>
+#include <fcntl.h>
+#include <system_error>
+#include <sys/wait.h>
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <pthread.h>
@@ -257,9 +262,10 @@ namespace FoundationUtils {
                     }
                 }
 #elif defined(__APPLE__)
+                const host_t host = ::mach_host_self();
                 host_cpu_load_info_data_t cpuLoad = {};
                 mach_msg_type_number_t cpuLoadCount = HOST_CPU_LOAD_INFO_COUNT;
-                if (::host_statistics(::mach_host_self(), HOST_CPU_LOAD_INFO, reinterpret_cast<host_info_t>(&cpuLoad), &cpuLoadCount) == KERN_SUCCESS) {
+                if (::host_statistics(host, HOST_CPU_LOAD_INFO, reinterpret_cast<host_info_t>(&cpuLoad), &cpuLoadCount) == KERN_SUCCESS) {
                     counters._CpuAvailable = true;
                     counters._CpuIdleTicks = static_cast<UInt64>(cpuLoad.cpu_ticks[CPU_STATE_IDLE]);
                     counters._CpuTotalTicks = static_cast<UInt64>(cpuLoad.cpu_ticks[CPU_STATE_USER])
@@ -274,13 +280,15 @@ namespace FoundationUtils {
                 mach_msg_type_number_t virtualMemoryCount = HOST_VM_INFO64_COUNT;
                 vm_size_t pageSize = 0;
                 if (::sysctlbyname("hw.memsize", &totalMemoryBytes, &totalMemorySize, nullptr, 0) == 0
-                    && ::host_page_size(::mach_host_self(), &pageSize) == KERN_SUCCESS
-                    && ::host_statistics64(::mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&virtualMemory), &virtualMemoryCount) == KERN_SUCCESS) {
+                    && ::host_page_size(host, &pageSize) == KERN_SUCCESS
+                    && ::host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&virtualMemory), &virtualMemoryCount) == KERN_SUCCESS) {
                     counters._MemoryAvailable = true;
                     counters._MemoryTotalBytes = static_cast<UInt64>(totalMemoryBytes);
                     counters._MemoryAvailableBytes = (static_cast<UInt64>(virtualMemory.free_count)
                         + static_cast<UInt64>(virtualMemory.inactive_count)) * static_cast<UInt64>(pageSize);
                 }
+
+                ::mach_port_deallocate(::mach_task_self(), host);
 
                 if (!diskPath.empty()) {
                     struct statvfs diskStatus = {};
@@ -462,6 +470,74 @@ namespace FoundationUtils {
                 result._ProcessId = static_cast<UInt64>(processInformation.dwProcessId);
                 ::CloseHandle(processInformation.hThread);
                 ::CloseHandle(processInformation.hProcess);
+                return true;
+#elif defined(__APPLE__)
+                // macOS has no per-process console. Start a separate session without
+                // inheriting the caller's terminal, sockets or output pipes.
+                static_cast<void>(createNewConsole);
+                std::vector<char*> argv;
+                argv.reserve(arguments.size() + 2);
+                argv.push_back(const_cast<char*>(executablePath.c_str()));
+                for (const auto& argument : arguments) {
+                    argv.push_back(const_cast<char*>(argument.c_str()));
+                }
+                argv.push_back(nullptr);
+
+                posix_spawnattr_t attributes{};
+                posix_spawn_file_actions_t actions{};
+                int error = posix_spawnattr_init(&attributes);
+                const bool haveAttributes = error == 0;
+                if (!error) error = posix_spawnattr_setflags(&attributes,
+                    POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT);
+                if (!error) error = posix_spawn_file_actions_init(&actions);
+                const bool haveActions = error == 0;
+                if (!error && !workingDirectory.empty()) {
+#if __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000
+                    error = posix_spawn_file_actions_addchdir(&actions, workingDirectory.c_str());
+#else
+                    error = posix_spawn_file_actions_addchdir_np(&actions, workingDirectory.c_str());
+#endif
+                }
+                for (int fd = STDIN_FILENO; !error && fd <= STDERR_FILENO; ++fd) {
+                    error = posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", O_RDWR, 0);
+                }
+                pid_t pid = 0;
+                if (!error) {
+                    error = posix_spawn(&pid, executablePath.c_str(), &actions, &attributes,
+                        argv.data(), environ);
+                }
+                if (haveActions) posix_spawn_file_actions_destroy(&actions);
+                if (haveAttributes) posix_spawnattr_destroy(&attributes);
+                if (error) {
+                    result._Diagnostic = "Detached launch failed for " + executablePath + ": "
+                        + std::system_category().message(error);
+                    return false;
+                }
+
+                // Only reap this child. The caller owns no wait handle and may
+                // exit first, in which case macOS adopts the detached process.
+                const auto queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+                const auto source = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC,
+                    static_cast<uintptr_t>(pid), DISPATCH_PROC_EXIT, queue);
+                if (source) {
+                    dispatch_set_context(source, source);
+                    dispatch_source_set_event_handler_f(source, [](void* context) {
+                        const auto monitor = static_cast<dispatch_source_t>(context);
+                        const auto child = static_cast<pid_t>(dispatch_source_get_handle(monitor));
+                        dispatch_source_cancel(monitor);
+                        while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}
+                        dispatch_release(monitor);
+                    });
+                    dispatch_resume(source);
+                } else {
+                    // Monitoring may fail after spawn. Still reap the child.
+                    dispatch_async_f(queue, reinterpret_cast<void*>(static_cast<intptr_t>(pid)),
+                        [](void* context) {
+                            const auto child = static_cast<pid_t>(reinterpret_cast<intptr_t>(context));
+                            while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}
+                        });
+                }
+                result._ProcessId = static_cast<UInt64>(pid);
                 return true;
 #else
                 static_cast<void>(arguments);

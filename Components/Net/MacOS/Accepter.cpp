@@ -12,7 +12,9 @@ namespace Foundation {
         struct sockaddr_in addr;
         SafeMemory::Memset(&addr, sizeof(addr), 0, sizeof(addr));
         addr.sin_family = AF_INET;
-        inet_pton(AF_INET, listenIp.c_str(), &addr.sin_addr);
+        if (inet_pton(AF_INET, listenIp.c_str(), &addr.sin_addr) != 1) {
+            return nullptr;
+        }
         addr.sin_port = htons(listenPort);
 
         int sock = INVALID_FD;
@@ -42,7 +44,6 @@ namespace Foundation {
         IAccepter* temp = dynamic_cast<IAccepter*>(ac);
         server->SetAccepter(temp);
 
-        FError("Accepter %s:%d is Created", listenIp.c_str(), listenPort);
         return ac;
     }
 
@@ -53,16 +54,18 @@ namespace Foundation {
             socklen_t len = sizeof(addr);
             Int64 sock = INVALID_FD;
             int time = 0;
-            while ((sock = accept(_Socket, (sockaddr*)&addr, &len)) >= 0 && time++ <= 256) {
+            while (time++ < 256 && (sock = accept(_Socket, (sockaddr*)&addr, &len)) >= 0) {
                 if (ERROR_SOCKET != SetNonBlocking(sock)
                     && ERROR_SOCKET != SetTcpNoDelay(sock)
                     && ERROR_SOCKET != SetReuse(sock)) {
 
-                    struct sockaddr_in sa;
-                    int len = sizeof(sa);
-                    getpeername(sock, (struct sockaddr*)&sa, (socklen_t*)&len);
-                    const std::string ip = inet_ntoa(sa.sin_addr);
-                    const int port = ntohs(sa.sin_port);
+                    char peer[INET_ADDRSTRLEN]{};
+                    if (!inet_ntop(AF_INET, &addr.sin_addr, peer, sizeof(peer))) {
+                        CLOSE_SOCKET(sock);
+                        continue;
+                    }
+                    const std::string ip(peer);
+                    const UInt16 port = ntohs(addr.sin_port);
 
                     Tcper* tcper = Tcper::Create(_Owner, sock, ip, port, false, nullptr, _TcpBufferSize);
                     if (nullptr == tcper) {

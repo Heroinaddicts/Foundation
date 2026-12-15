@@ -87,13 +87,14 @@ namespace Foundation {
                 ITcpSession* session = netev->_Accepter->_Server->OnMallocTcpSession(netev->_IP, netev->_Port);
                 if (nullptr != session) {
                     netev->_Tcper->CorrelateTcpSession(session);
-                    session->OnTcpSessionEvent(eTcpSessionEvent::Connected);
+                    const auto dispatch = session->CaptureDispatchHandle();
+                    ITcpSession::DispatchTcpSessionEvent(dispatch, eTcpSessionEvent::Connected);
                     // The peer may send its first frame before the Accept event
                     // reaches the owner thread. Such bytes are already in the
                     // transport buffer, but their earlier Recv notification had
                     // no Session dispatch handle. Drain them immediately after
                     // binding so protocol registration/login cannot stall.
-                    netev->_Tcper->ProcessData(session->CaptureDispatchHandle());
+                    netev->_Tcper->ProcessData(dispatch);
                 }
                 else {
                     tcpersToRelease.insert(netev->_Tcper);
@@ -140,11 +141,13 @@ namespace Foundation {
             case eNetEventType::Disconnect: {
                 const TcpSessionDispatchHandle currentDispatch =
                     netev->_Tcper->GetTcpSessionDispatch();
-                if (netev->_SessionDispatch
-                    && currentDispatch == netev->_SessionDispatch) {
+                // Accept and EOF can both be queued before the main thread
+                // attaches the passive session. Its dispatch is only known now.
+                if (currentDispatch && (currentDispatch == netev->_SessionDispatch
+                    || (!netev->_SessionDispatch && !netev->_Tcper->_IsActiveConnect))) {
                     netev->_Tcper->CorrelateTcpSession(nullptr);
                     ITcpSession::DispatchTcpSessionEvent(
-                        netev->_SessionDispatch,
+                        currentDispatch,
                         eTcpSessionEvent::Disconnected
                     );
                 }

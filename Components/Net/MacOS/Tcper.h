@@ -65,6 +65,8 @@ namespace Foundation {
         Tcper(Net* owner, const int sock, const std::string& host, const UInt16 port, const bool active, const int size);
 
     private:
+        // kqueue borrows this address until cancellation or socket close.
+        const Associat _ConnectAssociat{eCompletion::doConnect, this};
         int _Sock;
         std::atomic<bool> _IsClosed;
         std::atomic<ITcpSession*> _Session;
