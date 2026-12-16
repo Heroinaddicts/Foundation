@@ -1,268 +1,65 @@
-#include "Net.h"
-#include "Tcper.h"
-#include "Accepter.h"
+#include "../Header.h"
 
-#include <unordered_set>
-#include <vector>
+#include <cerrno>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 
-namespace Foundation {
-    bool Net::Initialize(FoundationApi* const foundation) {
-        if (!foundation || _Foundation || _EpollerFd != INVALID_FD) {
-            return false;
-        }
-        if (INVALID_FD == (_EpollerFd = epoll_create(EPOLLER_DESC_COUNT))) {
-            FError("create epoller fd error %s", strerror(errno));
-            return false;
-        }
-
-        _Foundation = foundation;
-        if (!Start(1)) {
-            close(_EpollerFd);
-            _EpollerFd = INVALID_FD;
-            _Foundation = nullptr;
+namespace Foundation::Tcp {
+    bool Poller::Open() {
+        _Port = epoll_create1(EPOLL_CLOEXEC);
+        if (_Port == -1) return false;
+        _Signal = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        epoll_event wake{};
+        wake.events = EPOLLIN; // Key zero is reserved for the command queue.
+        if (_Signal == -1 || epoll_ctl(_Port, EPOLL_CTL_ADD, _Signal, &wake)) {
+            Close();
             return false;
         }
         return true;
     }
 
-    bool Net::Launch(FoundationApi* const foundation) {
-        return foundation == _Foundation;
+    void Poller::Close() {
+        CloseSocket(_Signal);
+        CloseSocket(_Port);
     }
 
-    void Net::Release(FoundationApi* const foundation) {
-        if (foundation != _Foundation) {
-            return;
-        }
-        RequestStop();
-        Wait();
-
-        NetRequest* request = nullptr;
-        while (_RequestQueue.Pull(OUT request)) {
-            txdel request;
-        }
-
-        NetEvent* event = nullptr;
-        while (_EventQueue.Pull(OUT event)) {
-            txdel event;
-        }
-
-        std::vector<Accepter*> acceptors;
-        std::vector<Tcper*> tcpers;
-        {
-            AUTO_LOCK(_ObjectsLock);
-            acceptors.assign(_Acceptors.begin(), _Acceptors.end());
-            tcpers.assign(_Tcpers.begin(), _Tcpers.end());
-        }
-        for (Accepter* accepter : acceptors) {
-            if (accepter) {
-                accepter->Release();
-            }
-        }
-        for (Tcper* tcper : tcpers) {
-            if (tcper) {
-                Tcper::Release(tcper);
-            }
-        }
-        {
-            AUTO_LOCK(_ObjectsLock);
-            _Acceptors.clear();
-            _Tcpers.clear();
-        }
-
-        if (_EpollerFd != INVALID_FD) {
-            close(_EpollerFd);
-            _EpollerFd = INVALID_FD;
-        }
-        _Foundation = nullptr;
+    bool Poller::Wake() const {
+        const std::uint64_t value = 1;
+        ssize_t n;
+        do {
+            n = write(_Signal, &value, sizeof(value));
+        } while (n == -1 && errno == EINTR);
+        return n == sizeof(value) || (n == -1 && errno == EAGAIN);
     }
 
-    void Net::EarlyUpdate(FoundationApi* const foundation) {
-        NetEvent* event = nullptr;
-        std::unordered_set<Tcper*> tcpersToRelease;
-        const Int64 tick = SafeSystem::Time::GetMicroSecond();
-        while (_EventQueue.Pull(OUT event)) {
-            switch (event->_Type) {
-            case eNetEventType::Accept: {
-                ITcpSession* session = event->_Accepter->_Server->OnMallocTcpSession(event->_IP, event->_Port);
-                if (session) {
-                    event->_Tcper->CorrelateTcpSession(session);
-                    session->OnTcpSessionEvent(eTcpSessionEvent::Connected);
-                    event->_Tcper->ProcessData(session->CaptureDispatchHandle());
-                }
-                else {
-                    tcpersToRelease.insert(event->_Tcper);
-                }
-                break;
-            }
-            case eNetEventType::Recv: {
-                const TcpSessionDispatchHandle currentDispatch =
-                    event->_Tcper->GetTcpSessionDispatch();
-                if (event->_SessionDispatch
-                    && currentDispatch == event->_SessionDispatch) {
-                    event->_Tcper->ProcessData(event->_SessionDispatch);
-                }
-                break;
-            }
-            case eNetEventType::Connect: {
-                const TcpSessionDispatchHandle currentDispatch =
-                    event->_Tcper->GetTcpSessionDispatch();
-                if (!event->_SessionDispatch
-                    || currentDispatch != event->_SessionDispatch) {
-                    break;
-                }
-                if (event->_Code == 0) {
-                    ITcpSession::DispatchTcpSessionEvent(
-                        event->_SessionDispatch,
-                        eTcpSessionEvent::Connected);
-                }
-                else {
-                    XLOG(foundation, "Connect error %d", event->_Code);
-                    event->_Tcper->CorrelateTcpSession(nullptr);
-                    ITcpSession::DispatchTcpSessionEvent(
-                        event->_SessionDispatch,
-                        eTcpSessionEvent::Connectfaild);
-                    tcpersToRelease.insert(event->_Tcper);
-                }
-                break;
-            }
-            case eNetEventType::Disconnect: {
-                const TcpSessionDispatchHandle currentDispatch =
-                    event->_Tcper->GetTcpSessionDispatch();
-                if (event->_SessionDispatch
-                    && currentDispatch == event->_SessionDispatch) {
-                    event->_Tcper->CorrelateTcpSession(nullptr);
-                    ITcpSession::DispatchTcpSessionEvent(
-                        event->_SessionDispatch,
-                        eTcpSessionEvent::Disconnected);
-                }
-                tcpersToRelease.insert(event->_Tcper);
-                break;
-            }
-            default:
-                break;
-            }
-            txdel event;
-
-            if (SafeSystem::Time::GetMicroSecond() - tick > 5000) {
-                break;
-            }
-        }
-
-        for (Tcper* tcper : tcpersToRelease) {
-            NetRequest* request = txnew NetRequest(eNetRequestType::ReleaseTcper);
-            request->_Tcper = tcper;
-            _RequestQueue.Push(request);
-        }
-    }
-
-    void Net::Update(FoundationApi* const foundation) {
-    }
-
-    void Net::LaterUpdate(FoundationApi* const foundation) {
-    }
-
-    bool Net::LaunchTcpSession(ITcpSession* session, const std::string& host, const UInt16 port, const int size) {
-        return nullptr != Tcper::Create(this, -1, host, port, true, session, size);
-    }
-
-    bool Net::LaunchTcpServer(ITcpServer* server, const std::string& listenIp, const UInt16 listenPort, const int size) {
-        return nullptr != Accepter::Create(this, server, listenIp, listenPort, size);
-    }
-
-    int Net::AddEpoll(int fd, UInt32 events, void* userData) {
-        if (_EpollerFd == INVALID_FD) {
-            return ERROR_SOCKET;
-        }
+    bool Poller::Watch(int fd, Id key, unsigned before, unsigned after) {
         epoll_event event{};
-        event.data.ptr = userData;
-        event.events = events;
-        return epoll_ctl(_EpollerFd, EPOLL_CTL_ADD, fd, &event);
+        event.data.u64 = key;
+        if (after & Readable) event.events |= EPOLLIN | EPOLLRDHUP;
+        if (after & Writable) event.events |= EPOLLOUT;
+        const int op = !after ? EPOLL_CTL_DEL : before ? EPOLL_CTL_MOD : EPOLL_CTL_ADD;
+        return epoll_ctl(_Port, op, fd, &event) == 0;
     }
 
-    void Net::DeleteEpoll(int fd) {
-        if (_EpollerFd != INVALID_FD && fd != INVALID_FD) {
-            epoll_ctl(_EpollerFd, EPOLL_CTL_DEL, fd, nullptr);
-        }
-    }
-
-    void Net::PushEvent(NetEvent* event) {
-        if (event) {
-            _EventQueue.Push(event);
-        }
-    }
-
-    void Net::PushRequest(NetRequest* request) {
-        if (request) {
-            _RequestQueue.Push(request);
-        }
-    }
-
-    void Net::RegisterTcper(Tcper* tcper) {
-        if (tcper) {
-            AUTO_LOCK(_ObjectsLock);
-            _Tcpers.insert(tcper);
-        }
-    }
-
-    void Net::UnregisterTcper(Tcper* tcper) {
-        AUTO_LOCK(_ObjectsLock);
-        _Tcpers.erase(tcper);
-    }
-
-    void Net::RegisterAccepter(Accepter* accepter) {
-        if (accepter) {
-            AUTO_LOCK(_ObjectsLock);
-            _Acceptors.insert(accepter);
-        }
-    }
-
-    void Net::UnregisterAccepter(Accepter* accepter) {
-        AUTO_LOCK(_ObjectsLock);
-        _Acceptors.erase(accepter);
-    }
-
-    void Net::Run(const int threadIndex, void* const context) {
-        epoll_event events[EPOLLER_MAX_EVENT_COUNT];
-        while (!IsStopRequested()) {
-            const Int64 tick = SafeSystem::Time::GetMicroSecond();
-            errno = 0;
-            const int count = epoll_wait(
-                _EpollerFd,
-                events,
-                EPOLLER_MAX_EVENT_COUNT,
-                1);
-            for (int i = 0; i < count; ++i) {
-                Associat* association = static_cast<Associat*>(events[i].data.ptr);
-                if (association) {
-                    association->_Completer->OnCompleter(
-                        association,
-                        association->_Ev,
-                        events[i]);
-                }
+    int Poller::Wait(Notification* events, bool block) {
+        epoll_event ready[Batch];
+        const int count = epoll_wait(_Port, ready, Batch, block ? 1000 : 0);
+        if (count < 0) return errno == EINTR ? 0 : -1;
+        int used = 0;
+        for (int i = 0; i < count; ++i) {
+            const Id key = static_cast<Id>(ready[i].data.u64);
+            if (!key) {
+                std::uint64_t value;
+                while (read(_Signal, &value, sizeof(value)) == -1 && errno == EINTR) {}
+                continue;
             }
-
-            NetRequest* request = nullptr;
-            while (_RequestQueue.Pull(OUT request)) {
-                switch (request->_Type) {
-                case eNetRequestType::ReleaseTcper:
-                    Tcper::Release(request->_Tcper);
-                    break;
-                case eNetRequestType::CloseTcper: {
-                    NetEvent* event = txnew NetEvent(eNetEventType::Disconnect);
-                    event->_Tcper = request->_Tcper;
-                    event->_SessionDispatch = request->_Tcper->GetTcpSessionDispatch();
-                    _EventQueue.Push(event);
-                    break;
-                }
-                default:
-                    break;
-                }
-                txdel request;
-            }
-
-            if (SafeSystem::Time::GetMicroSecond() - tick <= 100) {
-                SafeSystem::Time::MillisecondSleep(1);
-            }
+            const auto mask = ready[i].events;
+            unsigned flags = 0;
+            if (mask & EPOLLIN) flags |= Readable;
+            if (mask & EPOLLOUT) flags |= Writable;
+            if (mask & (EPOLLERR | EPOLLRDHUP | EPOLLHUP)) flags |= Hangup;
+            events[used++] = {key, flags};
         }
+        return used;
     }
 }

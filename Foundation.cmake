@@ -57,23 +57,7 @@ list(FILTER RUNTIME_SOURCES
     EXCLUDE REGEX "/Components/Net/"
 )
 
-if(WIN32)
-    set(NET_PLATFORM "Windows")
-elseif(APPLE)
-    set(NET_PLATFORM "MacOS")
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(NET_PLATFORM "Linux")
-else()
-    message(FATAL_ERROR
-        "Foundation Net does not support platform '${CMAKE_SYSTEM_NAME}'."
-    )
-endif()
-
-set(NET_RUNTIME_SOURCES
-    "${SOURCE_DIR}/Components/Net/${NET_PLATFORM}/Net.cpp"
-    "${SOURCE_DIR}/Components/Net/${NET_PLATFORM}/Tcper.cpp"
-    "${SOURCE_DIR}/Components/Net/${NET_PLATFORM}/Accepter.cpp"
-)
+include("${SOURCE_DIR}/Components/Net/Sources.cmake")
 
 list(APPEND RUNTIME_SOURCES
     ${API_IMPLEMENTATION_SOURCES}

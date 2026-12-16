@@ -16,13 +16,7 @@
 #include "Log/Log.h"
 #include "Memory/Memory.h"
 #include "Mysql/Mysql.h"
-#if defined(_WIN32)
-#include "Net/Windows/Net.h"
-#elif defined(__APPLE__)
-#include "Net/MacOS/Net.h"
-#else
-#include "Net/Linux/Net.h"
-#endif
+#include "Net/Net.h"
 #include "Redis/RedisClient.h"
 #include "Ssh/Ssh.h"
 #include "Task/TaskManager.h"

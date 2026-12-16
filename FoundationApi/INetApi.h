@@ -2,6 +2,7 @@
 #define __iNetApi_h__
 
 #include "MultiSys.hpp"
+#include "TcpSessionDispatch.h"
 
 #include <atomic>
 #include <cstdint>
@@ -15,35 +16,6 @@ namespace Foundation {
     class Net;
     class SshTcpTunnel;
     class Tcper;
-    class ITcpSession;
-
-    namespace Detail {
-        struct TcpSessionDispatchRegistry;
-    }
-
-    // Non-owning identity. The registry belongs to the module creating the Session,
-    // so handles remain usable across the Foundation DLL boundary. No event owns a Session.
-    struct TcpSessionDispatchHandle {
-        Detail::TcpSessionDispatchRegistry* Registry = nullptr;
-        std::uint64_t Id = 0;
-        explicit operator bool() const { return Registry && Id; }
-        bool operator==(const TcpSessionDispatchHandle&) const = default;
-    };
-
-    namespace Detail {
-        struct TcpSessionDispatchState {
-            std::recursive_mutex Mutex;
-            ITcpSession* Session = nullptr;
-            std::size_t References = 1;
-            TcpSessionDispatchRegistry* Registry = nullptr;
-        };
-
-        struct TcpSessionDispatchRegistry {
-            std::mutex Mutex;
-            std::unordered_map<std::uint64_t, TcpSessionDispatchState*> Sessions;
-            std::uint64_t NextId = 0;
-        };
-    }
 
     class ISocket {
     public:
@@ -371,7 +343,13 @@ namespace Foundation {
 
     public:
         ITcpServer() : _AccepterValue(nullptr), _Accepter(_AccepterValue) {}
-        virtual ~ITcpServer() {}
+        virtual ~ITcpServer() {
+            // The listener proxy belongs to the update thread. Drop its
+            // non-owning target even when an accept is already queued.
+            if (_Accepter) {
+                _Accepter->Release();
+            }
+        }
 
         virtual ITcpSession* OnMallocTcpSession(const std::string& remoteIp, const UInt16 remotePort) = 0;
         virtual void OnError(ITcpSession* session) = 0;
@@ -394,6 +372,15 @@ namespace Foundation {
     public:
         virtual ~INetApi() {}
 
+        // TCP: launch, use, and destroy targets on the thread that
+        // initialized Foundation and drives Update. Launch validates and binds
+        // synchronously (including host lookup). Asynchronous callbacks run
+        // during Update only. Close immediately suppresses further Sends and
+        // receives. A live session receives a single OnConnectFailed if closed
+        // before OnConnected, otherwise a single OnDisconnected. Destruction
+        // or Foundation shutdown detaches the target without more callbacks.
+        // Send(false) batches until a flushing send. Close discards pending
+        // bytes without waiting for delivery or for the peer to close.
         virtual bool LaunchTcpSession(ITcpSession* session, const std::string& host, const UInt16 port, const int size) = 0;
         virtual bool LaunchTcpServer(ITcpServer* server, const std::string& listenIp, const UInt16 listenPort, const int size) = 0;
     };
