@@ -35,7 +35,7 @@ namespace {
 
     bool ProbePresent(const fs::path& root) {
         for (const auto& entry : fs::directory_iterator(root)) {
-            if (entry.path().filename().u8string().starts_with(u8".gamesprout-write-")) {
+            if (entry.path().filename().u8string().starts_with(u8".sftp-write-")) {
                 return true;
             }
         }

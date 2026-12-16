@@ -123,7 +123,12 @@ cl /nologo /EHsc /MD /utf-8 /std:c++20 "/I$src/FoundationApi" "/I$src/Utils" "$s
 Exit 0 verifies rejection of malformed paths and busy sessions, SHA-256
 failure after a partial upload, ordered publication of nested UTF-8 paths
 and an empty file, byte progress and final contents, preservation of an
-existing version and of a directory created during transfer, cancellation
+existing destination and of a directory created during transfer, cancellation
 from a progress callback and cleanup of staging entries. The test creates
-local inputs, a published version and an empty directory in the fixture.
+local inputs, a published directory and an empty directory in the fixture.
 Stop the fixture and delete its disposable root after the run.
+
+### Offline SFTP temporary transfer checks
+
+[SftpTemporaryChecks](SftpTemporaryChecks/README.md) exercises manifest ownership,
+platform queries, optional caching, process I/O and cleanup without opening a socket.

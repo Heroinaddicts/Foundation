@@ -1,6 +1,6 @@
 #include "SftpSession.h"
 #include "LinuxHashBatch.h"
-#include "SshDebugPolicy.h"
+#include "SftpPathPolicy.h"
 #include "SshRoute.h"
 
 #include <openssl/evp.h>
@@ -22,7 +22,7 @@ namespace Foundation {
     SftpSession::Inspection SftpSession::Inspect(const std::string& path,
         std::size_t& cursor, bool directory, bool parentsOnly, const std::uint64_t* expectedSize,
         unsigned long expectedMode) {
-        const auto slash = path.find('/', cursor ? cursor : (SshDebugPolicy::WindowsDrive(path) ? 4 : 1));
+        const auto slash = path.find('/', cursor ? cursor : (SftpPathPolicy::WindowsDrive(path) ? 4 : 1));
         const bool leaf = slash == std::string::npos;
         if (leaf && parentsOnly) {
             cursor = 0;
@@ -104,14 +104,16 @@ namespace Foundation {
 
     // Owned only by the verified SFTP session's Update thread. No secondary
     // transport, PTY, shell, worker or caller-specified command is involved.
-    struct SftpSession::DebugOperation {
+    struct SftpSession::TemporaryOperation {
         enum class Stage {
             Inventory, Verify, Inspect, OpenFile, Hash, CloseFile, Recheck, Return, Remove,
             OpenChannel, IgnoreStderr, Exec, Stream, SendEof, CloseChannel, FreeChannel
         };
         Stage Step = Stage::Inspect;
         std::size_t Cursor = 0;
-        std::size_t HostIndex = 0;
+        std::size_t ExecutableIndex = 0;
+        std::size_t Scan = 0;
+        std::size_t BatchStart = 0;
         LinuxHashBatch Hashes;
         CacheReturn Return;
         bool Launch = false;
@@ -139,14 +141,14 @@ namespace Foundation {
         std::string Message;
         int Status = -1;
         fPlatform Query;
-        fLauncherLine Line;
-        fLauncherExit Exited;
+        fProcessLine Line;
+        fProcessExit Exited;
         fSftpUploadComplete Cleaned;
 
-        DebugOperation() = default;
-        DebugOperation(const DebugOperation&) = delete;
-        DebugOperation& operator=(const DebugOperation&) = delete;
-        ~DebugOperation() {
+        TemporaryOperation() = default;
+        TemporaryOperation(const TemporaryOperation&) = delete;
+        TemporaryOperation& operator=(const TemporaryOperation&) = delete;
+        ~TemporaryOperation() {
             EVP_MD_CTX_free(Digest);
             if (Channel) (void)libssh2_channel_free(Channel);
         }
@@ -165,83 +167,83 @@ namespace Foundation {
         }
     };
 
-    bool SftpSession::QueryDebugPlatform(const fPlatform& complete) {
+    bool SftpSession::QueryPlatform(const fPlatform& complete) {
         if (!_Verified || _State != eSftpState::Connected || !_Temporary.empty() || !complete) return false;
-        auto* op = new (std::nothrow) DebugOperation;
+        auto* op = new (std::nothrow) TemporaryOperation;
         if (!op) return false;
         try {
             op->Query = complete;
-            op->Command = SshDebugPolicy::QueryCommand;
+            op->Command = SftpPathPolicy::QueryCommand;
         }
         catch (...) { delete op; return false; }
-        op->Step = DebugOperation::Stage::OpenChannel;
-        _Platform = eSftpDebugPlatform::Unknown;
-        _Debug = op;
-        _State = eSftpState::Debug;
+        op->Step = TemporaryOperation::Stage::OpenChannel;
+        _Platform = eSftpPlatform::Unknown;
+        _Operation = op;
+        _State = eSftpState::Temporary;
         _Route->StartCleanupTimeout([this] { CloseTransport(); });
         DriveStateMachine();
         return true;
     }
 
-    bool SftpSession::StartLauncher(const fLauncherLine& line, const fLauncherExit& exited) {
+    bool SftpSession::StartProcess(const fProcessLine& line, const fProcessExit& exited) {
         if (!_Verified || _State != eSftpState::Connected || _Temporary.empty() ||
-            _LauncherUsed || !line || !exited) return false;
+            _ProcessStarted || !line || !exited) return false;
         const auto& root = _Temporary.front().Path;
-        const auto host = root + '/' + (SshDebugPolicy::WindowsDrive(root) ? LauncherPath : LinuxLauncherPath);
-        const auto it = std::find_if(_Temporary.begin(), _Temporary.end(), [&](const OwnedEntry& entry) {
-            return entry.Path == host && !entry.Hash.empty();
+        const auto it = std::find_if(_Temporary.begin(), _Temporary.end(), [](const OwnedEntry& entry) {
+            return entry.Executable;
         });
-        if (it == _Temporary.end()) return false;
-        auto* op = new (std::nothrow) DebugOperation;
+        if (it == _Temporary.end() || it->Hash.empty() || !it->Size || !it->Path.starts_with(root)
+            || it->Path.size() <= root.size() || it->Path[root.size()] != '/') return false;
+        auto* op = new (std::nothrow) TemporaryOperation;
         if (!op) return false;
         try {
-            op->Command = SshDebugPolicy::Command(root);
+            op->Command = SftpPathPolicy::Command(root, std::string_view(it->Path).substr(root.size() + 1));
             if (op->Command.empty()) { delete op; return false; }
             op->Line = line;
             op->Exited = exited;
         }
         catch (...) { delete op; return false; }
         op->Launch = true;
-        if (_Temporary.front().Mode) op->Step = DebugOperation::Stage::Inventory;
-        op->HostIndex = static_cast<std::size_t>(it - _Temporary.begin());
-        _LastDebugStage.reset();
-        _LauncherUsed = true;
-        _Debug = op;
-        _State = eSftpState::Debug;
+        if (_Temporary.front().Mode) op->Step = TemporaryOperation::Stage::Inventory;
+        op->ExecutableIndex = static_cast<std::size_t>(it - _Temporary.begin());
+        _LastTransferStage.reset();
+        _ProcessStarted = true;
+        _Operation = op;
+        _State = eSftpState::Temporary;
         _Route->StartCleanupTimeout([this] { CloseTransport(); });
         DriveStateMachine();
         return true;
     }
 
-    bool SftpSession::SendLauncherLine(std::string line) {
-        if (!_Debug || !_Debug->Launch || _Debug->Cancel || _Debug->Eof ||
-            _Debug->Result != Error::None || line.size() > MaxLine ||
+    bool SftpSession::SendProcessLine(std::string line) {
+        if (!_Operation || !_Operation->Launch || _Operation->Cancel || _Operation->Eof ||
+            _Operation->Result != Error::None || line.size() > MaxLine ||
             line.find_first_of("\r\n") != std::string::npos || (!line.empty() && !ValidPath(line)) ||
-            _Debug->Inputs.size() >= 256 || line.size() + 1 > MaxPending - _Debug->Queued)
+            _Operation->Inputs.size() >= 256 || line.size() + 1 > MaxPending - _Operation->Queued)
             return false;
         line.push_back('\n');
-        _Debug->Inputs.push_back({std::move(line), false});
-        _Debug->Queued += _Debug->Inputs.back().Bytes.size();
+        _Operation->Inputs.push_back({std::move(line), false});
+        _Operation->Queued += _Operation->Inputs.back().Bytes.size();
         DriveStateMachine();
         return true;
     }
 
-    bool SftpSession::WriteLauncher(std::string bytes, std::function<void(bool)> complete) {
-        if (!_Debug || !_Debug->Launch || _Debug->Cancel || _Debug->Closing || _Debug->Eof ||
-            _Debug->Result != Error::None || _Temporary.empty() || !_Temporary.front().Mode ||
-            _Debug->WriteComplete || !complete || bytes.empty() || bytes.size() > 256 * 1024)
+    bool SftpSession::WriteProcess(std::string bytes, std::function<void(bool)> complete) {
+        if (!_Operation || !_Operation->Launch || _Operation->Cancel || _Operation->Closing || _Operation->Eof ||
+            _Operation->Result != Error::None || _Temporary.empty() || !_Temporary.front().Mode ||
+            _Operation->WriteComplete || !complete || bytes.empty() || bytes.size() > 256 * 1024)
             return false;
         // The deque preserves libssh2's retry buffer while callbacks queue more input.
-        try { _Debug->Inputs.push_back({std::move(bytes), true}); }
+        try { _Operation->Inputs.push_back({std::move(bytes), true}); }
         catch (...) { return false; }
-        _Debug->WriteComplete = std::move(complete);
+        _Operation->WriteComplete = std::move(complete);
         DriveStateMachine();
         return true;
     }
 
-    bool SftpSession::CancelLauncher() {
-        if (!_Debug || !_Debug->Launch || _Debug->Cancel || _Debug->Eof) return false;
-        _Debug->Cancel = true;
+    bool SftpSession::CancelProcess() {
+        if (!_Operation || !_Operation->Launch || _Operation->Cancel || _Operation->Eof) return false;
+        _Operation->Cancel = true;
         _Route->StartCleanupTimeout([this] { CloseTransport(); });
         DriveStateMachine();
         return true;
@@ -253,18 +255,18 @@ namespace Foundation {
     }
 
     bool SftpSession::BeginCleanup(bool closing, bool rollback, const fSftpUploadComplete& complete) {
-        auto* op = new (std::nothrow) DebugOperation;
+        auto* op = new (std::nothrow) TemporaryOperation;
         if (!op) return false;
         try { op->Cleaned = complete; }
         catch (...) { delete op; return false; }
         op->Closing = closing;
         op->Rollback = rollback;
-        if (_Temporary.front().Mode) op->Step = DebugOperation::Stage::Inventory;
-        _LauncherUsed = true;
+        if (_Temporary.front().Mode) op->Step = TemporaryOperation::Stage::Inventory;
+        _ProcessStarted = true;
         _CleanupAttempted = true;
-        _LastDebugStage.reset();
-        _Debug = op;
-        _State = eSftpState::Debug;
+        _LastTransferStage.reset();
+        _Operation = op;
+        _State = eSftpState::Temporary;
         if (closing || _Temporary.front().Mode) _Route->StartCleanupTimeout([this] { CloseTransport(); });
         DriveStateMachine();
         return true;
@@ -280,28 +282,28 @@ namespace Foundation {
         }
     }
 
-    void SftpSession::CloseDebug() {
-        if (_Debug->Closing) return;
-        _Debug->Closing = true;
-        if ((_Debug->Launch || _Debug->Query) && !_Debug->Eof) _Debug->Cancel = true;
+    void SftpSession::CloseTemporary() {
+        if (_Operation->Closing) return;
+        _Operation->Closing = true;
+        if ((_Operation->Launch || _Operation->Query) && !_Operation->Eof) _Operation->Cancel = true;
         _Route->StartCleanupTimeout([this] { CloseTransport(); });
         DriveStateMachine();
     }
 
-    void SftpSession::AbandonDebug(Error error) {
-        if (!_Debug) return;
-        if (_Debug->Query) {
-            const bool expired = !_Debug->Closing && _State == eSftpState::Closing;
-            EndDebug(expired ? Error::ReadFailed : error, expired ?
-                "Debug platform query timed out." : "Debug platform query interrupted.");
+    void SftpSession::AbandonTemporary(Error error) {
+        if (!_Operation) return;
+        if (_Operation->Query) {
+            const bool expired = !_Operation->Closing && _State == eSftpState::Closing;
+            EndTemporary(expired ? Error::ReadFailed : error, expired ?
+                "Platform query timed out." : "Platform query interrupted.");
             return;
         }
-        EndDebug(_Debug->Launch && error == Error::ConnectionClosed ? error : Error::CleanupFailed,
-            "Debug transport closed. Exit or cleanup unconfirmed.");
+        EndTemporary(_Operation->Launch && error == Error::ConnectionClosed ? error : Error::CleanupFailed,
+            "SFTP transport closed. Exit or cleanup unconfirmed.");
     }
 
-    void SftpSession::EndDebug(Error error, std::string message, int status) {
-        auto* op = std::exchange(_Debug, nullptr);
+    void SftpSession::EndTemporary(Error error, std::string message, int status) {
+        auto* op = std::exchange(_Operation, nullptr);
         const bool launch = op->Launch;
         const bool closing = op->Closing;
         const bool rollback = op->Rollback;
@@ -309,17 +311,17 @@ namespace Foundation {
         if (query && error == Error::None) {
             if (closing) {
                 error = Error::Cancelled;
-                message = "Debug platform query cancelled.";
+                message = "Platform query cancelled.";
             }
             else if (status != 0) {
                 error = Error::ReadFailed;
-                message = "Debug platform query returned a nonzero status.";
+                message = "Platform query returned a nonzero status.";
             }
             else {
-                _Platform = SshDebugPolicy::Platform(op->Output);
-                if (_Platform == eSftpDebugPlatform::Unknown) {
+                _Platform = SftpPathPolicy::Platform(op->Output);
+                if (_Platform == eSftpPlatform::Unknown) {
                     error = Error::ReadFailed;
-                    message = "Expected Linux x86_64 or Linux aarch64 from the debug target.";
+                    message = "Expected Linux x86_64 or Linux aarch64 from the remote system.";
                 }
             }
         }
@@ -328,12 +330,14 @@ namespace Foundation {
         auto cleaned = std::move(op->Cleaned);
         if (error != Error::None && !_Temporary.empty()) {
             message += "\ndestination=" + _Temporary.front().Path;
-            const auto index = launch ? op->HostIndex : _Temporary.size() - 1;
+            auto index = launch ? op->ExecutableIndex : _Temporary.size() - 1;
+            if (op->Step == TemporaryOperation::Stage::Inventory && op->Scan < _Temporary.size()) index = op->Scan;
+            if (op->Step == TemporaryOperation::Stage::Verify) index = op->BatchStart;
             message += "\nentry=" + _Temporary[index].Path;
-            if (op->Step == DebugOperation::Stage::Return) message += "\ncache=" + _Temporary[index].Cache;
+            if (op->Step == TemporaryOperation::Stage::Return) message += "\ncache=" + _Temporary[index].Cache;
         }
         delete op;
-        const bool active = _State == eSftpState::Debug;
+        const bool active = _State == eSftpState::Temporary;
         if (active) {
             _Route->CompleteConnectionSetup();
             _Route->NotifyProgress();
@@ -362,13 +366,13 @@ namespace Foundation {
         }
     }
 
-    bool SftpSession::DriveDebug(std::size_t& acknowledgedBytes) {
-        using Stage = DebugOperation::Stage;
-        auto& op = *_Debug;
+    bool SftpSession::DriveTemporary(std::size_t& acknowledgedBytes) {
+        using Stage = TemporaryOperation::Stage;
+        auto& op = *_Operation;
         auto& step = op.Step;
         // The read-only query runs before any release exists. It enters at
         // OpenChannel and shares only channel I/O, deadline and close logic.
-        const auto* entry = op.Query ? nullptr : &(op.Launch ? _Temporary[op.HostIndex] : _Temporary.back());
+        const auto* entry = op.Query ? nullptr : &(op.Launch ? _Temporary[op.ExecutableIndex] : _Temporary.back());
         const auto& path = entry ? entry->Path : op.Command;
         const auto length = static_cast<unsigned int>(path.size());
         const bool directory = entry && entry->Hash.empty();
@@ -377,7 +381,7 @@ namespace Foundation {
         // cleanup inventory (including its hash checks) stays in Cleanup.
         const auto advanced = [&] {
             if (!op.Cancel && !op.Closing)
-                NotifyDebugProgress(op.Launch ? eSftpDebugStage::Verify : eSftpDebugStage::Cleanup);
+                NotifyTransferProgress(op.Launch ? eSftpTransferStage::Verify : eSftpTransferStage::Cleanup);
             return true;
         };
         const auto renewLinuxDeadline = [&]() {
@@ -404,29 +408,42 @@ namespace Foundation {
                 step = step == Stage::Stream ? Stage::SendEof : Stage::CloseChannel;
                 return true;
             }
-            EndDebug(op.Result, std::move(op.Message));
+            EndTemporary(op.Result, std::move(op.Message));
             return false;
         };
         // An issued SFTP/open/exec/write must finish with the same parameters.
         // A passive stdout read never prevents cancellation.
         if (op.Cancel && !op.Waiting && step < Stage::SendEof && op.Result == Error::None)
-            return fail(Error::Cancelled, op.Query ? "Debug platform query cancelled" : "Debug launcher cancelled");
+            return fail(Error::Cancelled, op.Query ? "Platform query cancelled" : "Remote process cancelled");
 
         switch (step) {
         case Stage::Inventory: {
-            // Linux owns only the launcher's file and its temporary directory.
-            // The debug host owns all payload files that arrive over stdin.
-            if (directory) { step = Stage::Recheck; return true; }
-            const auto result = Inspect(path, op.Cursor, false, false, &entry->Size, entry->Mode);
+            // Verify the complete manifest before starting the process or
+            // removing any entries. The selected executable may be anywhere
+            // in file order. Hash batches are bounded by both count and size.
+            if (op.Scan == _Temporary.size()) {
+                step = op.Hashes.Empty() ? Stage::Recheck : Stage::Verify;
+                return true;
+            }
+            const auto& item = _Temporary[op.Scan];
+            const bool folder = item.Hash.empty();
+            const auto result = Inspect(item.Path, op.Cursor, folder, false,
+                folder ? nullptr : &item.Size, item.Mode);
             op.Waiting = result == Inspection::Wait;
             if (op.Waiting) return false;
             if (result == Inspection::More) return advanced();
             if (result != Inspection::Safe)
-                return fail(Error::StatFailed, "Unsafe or modified Linux launcher");
+                return fail(Error::StatFailed, "Unsafe or modified temporary entry");
             renewLinuxDeadline();
-            if (!op.Hashes.Add(path, entry->Hash))
-                return fail(Error::ReadFailed, "Cannot encode Linux digest check");
-            step = Stage::Verify;
+            if (!folder) {
+                if (op.Hashes.Empty()) op.BatchStart = op.Scan;
+                if (!op.Hashes.Add(item.Path, item.Hash)) {
+                    if (op.Hashes.Empty()) return fail(Error::ReadFailed, "Cannot encode Linux digest check");
+                    step = Stage::Verify;
+                    return advanced(); // retry this entry with an empty batch
+                }
+            }
+            ++op.Scan;
             return advanced();
         }
         case Stage::Verify: {
@@ -434,9 +451,9 @@ namespace Foundation {
             if (result == Inspection::Wait) return false;
             if (result == Inspection::More) return advanced();
             if (result != Inspection::Safe)
-                return fail(Error::ReadFailed, "Linux launcher SHA-256 verification failed");
+                return fail(Error::ReadFailed, "Linux SHA-256 verification failed for batch starting at entry");
             renewLinuxDeadline();
-            step = Stage::Recheck;
+            step = Stage::Inventory;
             return advanced();
         }
         case Stage::Inspect:
@@ -490,7 +507,7 @@ namespace Foundation {
             _RemoteFile = nullptr;
             if (result) return fail(Error::CloseFailed, "Cannot close verification handle");
             if (op.Result != Error::None) {
-                EndDebug(op.Result, std::move(op.Message));
+                EndTemporary(op.Result, std::move(op.Message));
                 return false;
             }
             step = Stage::Recheck;
@@ -520,7 +537,7 @@ namespace Foundation {
                 directory ? "Cannot remove temporary directory (nonempty or denied)" : "Cannot remove temporary file");
             _Temporary.pop_back();
             if (_Temporary.empty()) {
-                EndDebug(Error::None, {});
+                EndTemporary(Error::None, {});
                 return false;
             }
             step = _Temporary.front().Mode ? Stage::Recheck : Stage::Inspect;
@@ -530,7 +547,7 @@ namespace Foundation {
             op.Channel = libssh2_channel_open_session(session);
             if (!op.Channel) {
                 if (blocked(libssh2_session_last_errno(session))) return false;
-                return fail(Error::OpenFailed, "Cannot open debug channel");
+                return fail(Error::OpenFailed, "Cannot open process channel");
             }
             blocked(0);
             step = Stage::IgnoreStderr;
@@ -538,7 +555,7 @@ namespace Foundation {
         case Stage::IgnoreStderr: {
             const int result = libssh2_channel_handle_extended_data2(op.Channel, LIBSSH2_CHANNEL_EXTENDED_DATA_IGNORE);
             if (blocked(result)) return false;
-            if (result) return fail(Error::OpenFailed, "Cannot isolate launcher stdout");
+            if (result) return fail(Error::OpenFailed, "Cannot isolate process stdout");
             step = Stage::Exec;
             return true;
         }
@@ -549,14 +566,14 @@ namespace Foundation {
             const int result = libssh2_channel_process_startup(op.Channel, "exec", 4, op.Command.c_str(),
                 static_cast<unsigned int>(op.Command.size()));
             if (blocked(result)) {
-                if (firstLaunch) NotifyDebugProgress(eSftpDebugStage::Launch);
+                if (firstLaunch) NotifyTransferProgress(eSftpTransferStage::Launch);
                 return false;
             }
             if (result) return fail(Error::OpenFailed, op.Query ?
-                "Debug platform query refused" : "Debug host launch refused");
+                "Platform query refused" : "Remote process launch refused");
             if (!op.Query && !op.Closing && !op.Cancel) _Route->CompleteConnectionSetup();
             step = Stage::Stream;
-            if (firstLaunch) NotifyDebugProgress(eSftpDebugStage::Launch);
+            if (firstLaunch) NotifyTransferProgress(eSftpTransferStage::Launch);
             return true;
         }
         case Stage::Stream: {
@@ -577,7 +594,7 @@ namespace Foundation {
                 }
                 else {
                     if (sent < 0 || static_cast<std::size_t>(sent) > remaining)
-                        return fail(Error::WriteFailed, "Debug host input failed");
+                        return fail(Error::WriteFailed, "Remote process input failed");
                     const auto n = static_cast<std::size_t>(sent);
                     op.Offset += n;
                     if (!input.Binary) op.Queued -= n;
@@ -607,17 +624,17 @@ namespace Foundation {
                     return false;
                 }
                 op.Eof = true;
-                if (!op.Query && !op.Output.empty()) return fail(Error::ReadFailed, "Truncated debug host line");
+                if (!op.Query && !op.Output.empty()) return fail(Error::ReadFailed, "Truncated remote process line");
                 _Route->StartCleanupTimeout([this] { CloseTransport(); });
                 step = Stage::CloseChannel;
                 return true;
             }
-            if (received < 0) return fail(Error::ReadFailed, "Debug host stdout failed");
+            if (received < 0) return fail(Error::ReadFailed, "Remote process stdout failed");
             _Route->NotifyProgress();
             acknowledgedBytes += static_cast<std::size_t>(received);
             if (op.Query) {
                 if (op.Output.size() + static_cast<std::size_t>(received) > 32)
-                    return fail(Error::ReadFailed, "Oversized debug platform response");
+                    return fail(Error::ReadFailed, "Oversized platform response");
                 op.Output.append(op.Buffer.data(), static_cast<std::size_t>(received));
                 return true;
             }
@@ -625,15 +642,15 @@ namespace Foundation {
                 const char ch = op.Buffer[i];
                 if (ch != '\n') {
                     if (op.Output.size() >= MaxLine && !(op.Output.size() == MaxLine && ch == '\r'))
-                        return fail(Error::ReadFailed, "Debug host line exceeds 32 KiB");
+                        return fail(Error::ReadFailed, "Remote process line exceeds 32 KiB");
                     op.Output.push_back(ch);
                     continue;
                 }
                 if (op.Output.ends_with('\r')) op.Output.pop_back();
                 if (op.Output.find('\r') != std::string::npos || (!op.Output.empty() && !ValidPath(op.Output)))
-                    return fail(Error::ReadFailed, "Invalid UTF-8 debug host line");
+                    return fail(Error::ReadFailed, "Invalid UTF-8 remote process line");
                 try { op.Line(this, op.Output); }
-                catch (...) { return fail(Error::ReadFailed, "Debug host line callback failed"); }
+                catch (...) { return fail(Error::ReadFailed, "Remote process line callback failed"); }
                 op.Output.clear();
                 if (op.Cancel) break;
             }
@@ -651,7 +668,7 @@ namespace Foundation {
             if (op.Result == Error::None) {
                 if (result) {
                     op.Result = Error::CloseFailed;
-                    op.Message = "Could not confirm debug host exit: " + path;
+                    op.Message = "Could not confirm remote process exit: " + path;
                 }
                 else {
                     op.Status = libssh2_channel_get_exit_status(op.Channel);
@@ -661,7 +678,7 @@ namespace Foundation {
                     if (signal) {
                         libssh2_free(session, signal);
                         op.Result = Error::CloseFailed;
-                        op.Message = "Debug host exited on signal: " + path;
+                        op.Message = "Remote process exited on signal: " + path;
                         op.Status = -1;
                     }
                 }
@@ -675,9 +692,9 @@ namespace Foundation {
             op.Channel = nullptr;
             if (result && op.Result == Error::None) {
                 op.Result = Error::CloseFailed;
-                op.Message = "Cannot free debug host channel: " + path;
+                op.Message = "Cannot free remote process channel: " + path;
             }
-            EndDebug(op.Result, std::move(op.Message), op.Status);
+            EndTemporary(op.Result, std::move(op.Message), op.Status);
             return false;
         }
         }

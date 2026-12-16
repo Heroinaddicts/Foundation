@@ -178,7 +178,7 @@ namespace Foundation {
         case Stage::OpenProbe: {
             const bool listing = stage == Stage::OpenList;
             if (!listing && op._Probe.empty()) {
-                op._Probe = TemporaryPath(op._Path, ".gamesprout-write-");
+                op._Probe = TemporaryPath(op._Path, ".sftp-write-");
                 if (op._Probe.empty()) {
                     op._Error = Error::OpenFailed;
                     op._Message = "Cannot generate a temporary SFTP file name.";

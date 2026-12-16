@@ -19,7 +19,7 @@ namespace Foundation {
 
     SftpSession::~SftpSession() {
         _State = eSftpState::Closed;
-        AbandonDebug(eSftpTransferError::Cancelled);
+        AbandonTemporary(eSftpTransferError::Cancelled);
         AbandonPublish(eSftpTransferError::Cancelled);
         CleanupSftpHandles();
         if (_Route) {
@@ -78,26 +78,26 @@ namespace Foundation {
         _Events[eventIndex].push_back(callback);
     }
 
-    void SftpSession::SetDebugProgress(std::function<void(eSftpDebugStage)> progress) {
-        _DebugProgressReplaced = true;
-        _DebugProgress = std::move(progress);
+    void SftpSession::SetTransferProgress(std::function<void(eSftpTransferStage)> progress) {
+        _TransferProgressReplaced = true;
+        _TransferProgress = std::move(progress);
     }
 
-    void SftpSession::NotifyDebugProgress(eSftpDebugStage stage) {
-        if (!_DebugProgress) return;
+    void SftpSession::NotifyTransferProgress(eSftpTransferStage stage) {
+        if (!_TransferProgress) return;
         const auto now = std::chrono::steady_clock::now();
-        if (_LastDebugStage == stage && now - _LastDebugProgressTime < s_ProgressTimeInterval) return;
-        _LastDebugStage = stage;
-        _LastDebugProgressTime = now;
+        if (_LastTransferStage == stage && now - _LastTransferProgressTime < s_ProgressTimeInterval) return;
+        _LastTransferStage = stage;
+        _LastTransferProgressTime = now;
 
         // Only called at a completed step on the Update thread. _Driving
         // defers nested drives. Keep the actual (possibly mutable) callable
         // alive across replacement, unsubscribe and Close from inside it.
-        auto callback = std::exchange(_DebugProgress, {});
-        _DebugProgressReplaced = false;
+        auto callback = std::exchange(_TransferProgress, {});
+        _TransferProgressReplaced = false;
         try { callback(stage); }
         catch (...) {}
-        if (!_DebugProgressReplaced) _DebugProgress = std::move(callback);
+        if (!_TransferProgressReplaced) _TransferProgress = std::move(callback);
     }
 
     bool SftpSession::Upload(
@@ -125,7 +125,7 @@ namespace Foundation {
     }
 
     void SftpSession::Close() {
-        SetDebugProgress({});
+        SetTransferProgress({});
         if (_State == eSftpState::Closing) {
             return;
         }
@@ -139,8 +139,8 @@ namespace Foundation {
         if (_Publish) {
             CancelPublish();
         }
-        else if (_Debug) {
-            CloseDebug();
+        else if (_Operation) {
+            CloseTemporary();
         }
         else if (_State == eSftpState::Connected && !_Temporary.empty() && !_CleanupAttempted) {
             if (!BeginCleanup(true, false, {})) CloseTransport();
@@ -152,7 +152,7 @@ namespace Foundation {
 
     void SftpSession::CloseTransport() {
         _State = eSftpState::Closing;
-        AbandonDebug(eSftpTransferError::Cancelled);
+        AbandonTemporary(eSftpTransferError::Cancelled);
         AbandonPublish(eSftpTransferError::Cancelled);
         CompleteDirectory(eSftpTransferError::Cancelled, "SFTP directory operation was cancelled.");
         CompleteUpload(
@@ -197,10 +197,10 @@ namespace Foundation {
     }
 
     void SftpSession::OnRouteDisconnected() {
-        SetDebugProgress({});
+        SetTransferProgress({});
         const bool wasConnected = _Connected;
         _State = eSftpState::Closed;
-        AbandonDebug(eSftpTransferError::ConnectionClosed);
+        AbandonTemporary(eSftpTransferError::ConnectionClosed);
         AbandonPublish(eSftpTransferError::ConnectionClosed);
         CompleteDirectory(eSftpTransferError::ConnectionClosed,
             _Directory._Probe.empty() ? "SFTP SSH route was disconnected."
@@ -260,8 +260,8 @@ namespace Foundation {
                 }
                 ++operations;
                 switch (_State) {
-                case eSftpState::Debug:
-                    continueDriving = DriveDebug(acknowledgedBytes);
+                case eSftpState::Temporary:
+                    continueDriving = DriveTemporary(acknowledgedBytes);
                     break;
                 case eSftpState::Publishing:
                     continueDriving = DrivePublish(acknowledgedBytes);
@@ -411,7 +411,7 @@ namespace Foundation {
             && (_State == eSftpState::InitializingSftp
                 || _State == eSftpState::Directory
                 || _State == eSftpState::Publishing
-                || _State == eSftpState::Debug
+                || _State == eSftpState::Temporary
                 || _State == eSftpState::OpeningRemoteFile
                 || _State == eSftpState::WritingRemoteFile
                 || _State == eSftpState::ClosingRemoteFile)) {

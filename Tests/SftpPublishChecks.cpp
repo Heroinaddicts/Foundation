@@ -42,7 +42,7 @@ namespace {
 
     bool HasStaging(const fs::path& root) {
         for (const auto& entry : fs::directory_iterator(root)) {
-            if (entry.path().filename().u8string().starts_with(u8".gamesprout-publish-")) {
+            if (entry.path().filename().u8string().starts_with(u8".sftp-publish-")) {
                 return true;
             }
         }

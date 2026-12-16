@@ -20,7 +20,7 @@ namespace fixture {
     ssize_t read(char*, std::size_t);
     int rename(const char*, unsigned, const char*, unsigned, long);
     int remove(const char*, unsigned, bool);
-    int start(const char*, const char*, unsigned);
+    int start(const char*, unsigned, const char*, unsigned);
     ssize_t channelWrite(const char*, std::size_t);
     ssize_t channelRead(char*, std::size_t);
     int sendEof();
@@ -46,7 +46,7 @@ namespace fixture {
 #define libssh2_channel_open_session(...) fixture::mock<LIBSSH2_CHANNEL>()
 #define libssh2_channel_direct_tcpip_ex(...) fixture::mock<LIBSSH2_CHANNEL>()
 #define libssh2_channel_handle_extended_data2(...) 0
-#define libssh2_channel_process_startup(s, r, k, p, n) fixture::start(r, p, n)
+#define libssh2_channel_process_startup(s, r, k, p, n) fixture::start(r, k, p, n)
 #define libssh2_channel_write_ex(s, f, p, n) fixture::channelWrite(p, n)
 #define libssh2_channel_read_ex(s, f, p, n) fixture::channelRead(p, n)
 #define libssh2_channel_eof(...) (fixture::hashing ? fixture::hashEof() : fixture::closed)

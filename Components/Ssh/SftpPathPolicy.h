@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <string_view>
 
-namespace Foundation::SshDebugPolicy {
+namespace Foundation::SftpPathPolicy {
     inline bool Letter(char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
     }
@@ -21,7 +21,7 @@ namespace Foundation::SshDebugPolicy {
             stem == "\xc2\xb9" || stem == "\xc2\xb2" || stem == "\xc2\xb3";
     }
 
-    // SFTP-only asset names never enter the command. Validate UTF-8 separately.
+    // SFTP-only file names never enter the command. Validate UTF-8 separately.
     inline bool AllowedRelative(std::string_view path) {
         for (;;) {
             const auto end = path.find('/');
@@ -40,15 +40,13 @@ namespace Foundation::SshDebugPolicy {
 
     inline constexpr char QueryCommand[] = "/usr/bin/uname -sm";
 
-    inline eSftpDebugPlatform Platform(std::string_view output) {
-        if (output == "Linux x86_64\n") return eSftpDebugPlatform::LinuxAmd64;
-        if (output == "Linux aarch64\n") return eSftpDebugPlatform::LinuxArm64;
-        return eSftpDebugPlatform::Unknown;
+    inline eSftpPlatform Platform(std::string_view output) {
+        if (output == "Linux x86_64\n") return eSftpPlatform::LinuxAmd64;
+        if (output == "Linux aarch64\n") return eSftpPlatform::LinuxArm64;
+        return eSftpPlatform::Unknown;
     }
 
-    inline bool AllowedDirectory(std::string_view path) {
-        if (!path.starts_with('/')) return false;
-        path.remove_prefix(WindowsDrive(path) ? 4 : 1);
+    inline bool SafeProcessPath(std::string_view path) {
         if (!AllowedRelative(path)) return false;
         // The only variable text entering exec is a quoted path. Admit ASCII
         // letters/digits, four separators and Han ideographs, never shell syntax.
@@ -66,28 +64,31 @@ namespace Foundation::SshDebugPolicy {
             if (!(code >= 0x3400 && code <= 0x4dbf) && !(code >= 0x4e00 && code <= 0x9fff))
                 return false;
         }
-        const auto slash = path.rfind('/');
-        auto id = slash == std::string_view::npos ? path : path.substr(slash + 1);
-        if (!id.starts_with("gs-play-")) return false;
-        id.remove_prefix(8);
-        if (id.size() != 32 && id.size() != 36) return false;
-        for (std::size_t i = 0; i < id.size(); ++i) {
-            if (id.size() == 36 && (i == 8 || i == 13 || i == 18 || i == 23)) {
-                if (id[i] != '-') return false;
-            } else if (std::string_view("0123456789abcdefABCDEF").find(id[i]) == std::string_view::npos)
-                return false;
-        }
         return true;
     }
 
-    inline std::string Command(std::string_view path) {
-        if (!AllowedDirectory(path)) return {};
-        if (!WindowsDrive(path))
-            return "'" + std::string(path) + '/' + ISftpDebugSession::LinuxLauncherPath + "'";
+    inline bool AllowedDirectory(std::string_view path) {
+        return path.starts_with('/') && SafeProcessPath(path.substr(WindowsDrive(path) ? 4 : 1));
+    }
+
+    inline bool AllowedExecutable(std::string_view name, bool windows) {
+        if (name.find('/') != std::string_view::npos || !SafeProcessPath(name)) return false;
+        if (!windows) return true;
+        if (name.size() <= 4) return false;
+        const auto suffix = name.substr(name.size() - 4);
+        return suffix[0] == '.' && (suffix[1] == 'e' || suffix[1] == 'E') &&
+            (suffix[2] == 'x' || suffix[2] == 'X') && (suffix[3] == 'e' || suffix[3] == 'E');
+    }
+
+    inline std::string Command(std::string_view path, std::string_view executable) {
+        const bool windows = WindowsDrive(path);
+        if (!AllowedDirectory(path) || !AllowedExecutable(executable, windows)) return {};
+        if (!windows)
+            return "'" + std::string(path) + '/' + std::string(executable) + "'";
         std::string command = "\"" + std::string(path.substr(1));
         std::replace(command.begin(), command.end(), '/', '\\');
         command += '\\';
-        command += ISftpDebugSession::LauncherPath;
+        command += executable;
         return command + '"';
     }
 }

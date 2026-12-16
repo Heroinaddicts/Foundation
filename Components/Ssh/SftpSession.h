@@ -10,9 +10,9 @@ namespace Foundation {
     class SshRoute;
     class LinuxHashBatch;
 
-    class SftpSession final : public ISftpSession, public ISftpPublishSession, public ISftpDebugSession,
-                              public ISftpDebugPlatformSession, public ISftpDebugProgressSession,
-                              public ISftpDebugStreamSession {
+    class SftpSession final : public ISftpSession, public ISftpPublishSession, public ISftpTemporarySession,
+                              public ISftpPlatformSession, public ISftpProgressSession,
+                              public ISftpProcessStreamSession {
     public:
         SftpSession(
             const SshConnectOptions& options,
@@ -40,13 +40,14 @@ namespace Foundation {
             const fSftpUploadProgress& progress) override;
         bool PublishTemporary(
             std::string destination, std::vector<SftpPublishFile> files,
+            SftpTemporaryOptions options,
             const fSftpUploadComplete& complete, const fSftpUploadProgress& progress) override;
-        bool QueryDebugPlatform(const fPlatform& complete) override;
-        void SetDebugProgress(std::function<void(eSftpDebugStage)> progress) override;
-        bool StartLauncher(const fLauncherLine& line, const fLauncherExit& exited) override;
-        bool WriteLauncher(std::string bytes, std::function<void(bool)> complete) override;
-        bool SendLauncherLine(std::string line) override;
-        bool CancelLauncher() override;
+        bool QueryPlatform(const fPlatform& complete) override;
+        void SetTransferProgress(std::function<void(eSftpTransferStage)> progress) override;
+        bool StartProcess(const fProcessLine& line, const fProcessExit& exited) override;
+        bool WriteProcess(std::string bytes, std::function<void(bool)> complete) override;
+        bool SendProcessLine(std::string line) override;
+        bool CancelProcess() override;
         bool CleanupTemporary(const fSftpUploadComplete& complete) override;
         void Close() override;
         bool ListDirectories(std::string path, const fSftpDirectoryComplete& callback) override;
@@ -63,7 +64,7 @@ namespace Foundation {
             ClosingRemoteFile,
             Directory,
             Publishing,
-            Debug,
+            Temporary,
             Closing,
             Closed,
             Failed
@@ -101,7 +102,8 @@ namespace Foundation {
         struct PublishOperation;
         bool BeginPublish(
             std::string destination, std::vector<SftpPublishFile> files,
-            const fSftpUploadComplete& complete, const fSftpUploadProgress& progress, bool temporary);
+            const fSftpUploadComplete& complete, const fSftpUploadProgress& progress,
+            const SftpTemporaryOptions* temporary);
         bool DrivePublish(std::size_t& acknowledgedBytes);
         void CancelPublish();
         void AbandonPublish(eSftpTransferError error);
@@ -111,6 +113,7 @@ namespace Foundation {
             std::string Hash; // empty only for directories
             unsigned long Mode = 0;
             std::string Cache;
+            bool Executable = false;
         };
         enum class Inspection { Wait, More, Safe, Missing, Unsafe };
         Inspection Inspect(const std::string& path, std::size_t& cursor,
@@ -124,11 +127,11 @@ namespace Foundation {
         };
         enum class CacheResult { Wait, More, Moved, Occupied, Failed };
         CacheResult ReturnCache(CacheReturn& operation, const std::string& source, const OwnedEntry& entry);
-        struct DebugOperation;
-        bool DriveDebug(std::size_t& acknowledgedBytes);
-        void EndDebug(eSftpTransferError error, std::string message, int status = -1);
-        void AbandonDebug(eSftpTransferError error);
-        void CloseDebug();
+        struct TemporaryOperation;
+        bool DriveTemporary(std::size_t& acknowledgedBytes);
+        void EndTemporary(eSftpTransferError error, std::string message, int status = -1);
+        void AbandonTemporary(eSftpTransferError error);
+        void CloseTemporary();
         bool BeginCleanup(bool closing, bool rollback, const fSftpUploadComplete& complete);
         void RollbackCommitted();
         void CloseTransport();
@@ -142,7 +145,7 @@ namespace Foundation {
         void DriveStateMachine();
         void NotifyEvent(eSftpSessionEvent event);
         void NotifyUploadProgress(bool force = false, bool cacheAdvanced = false);
-        void NotifyDebugProgress(eSftpDebugStage stage);
+        void NotifyTransferProgress(eSftpTransferStage stage);
         void CompleteConnect(
             bool success,
             eSshConnectError error,
@@ -173,14 +176,14 @@ namespace Foundation {
         std::optional<std::string> _Confirmation;
         const bool _Verified;
         // Update-thread only. Never carried between authenticated routes.
-        eSftpDebugPlatform _Platform = eSftpDebugPlatform::Unknown;
-        std::function<void(eSftpDebugStage)> _DebugProgress;
-        std::optional<eSftpDebugStage> _LastDebugStage;
-        std::chrono::steady_clock::time_point _LastDebugProgressTime{};
-        bool _DebugProgressReplaced = false;
+        eSftpPlatform _Platform = eSftpPlatform::Unknown;
+        std::function<void(eSftpTransferStage)> _TransferProgress;
+        std::optional<eSftpTransferStage> _LastTransferStage;
+        std::chrono::steady_clock::time_point _LastTransferProgressTime{};
+        bool _TransferProgressReplaced = false;
         std::vector<OwnedEntry> _Temporary;
-        DebugOperation* _Debug = nullptr;
-        bool _LauncherUsed = false;
+        TemporaryOperation* _Operation = nullptr;
+        bool _ProcessStarted = false;
         bool _CleanupAttempted = false;
         std::array<std::vector<fSftpSessionEvent>, s_EventCount> _Events;
         DirectoryOperation _Directory;

@@ -130,7 +130,7 @@ namespace Foundation {
             const ISftpSession::fSftpUploadProgress& progress = {}) = 0;
     };
 
-    enum class eSftpDebugPlatform : std::uint8_t {
+    enum class eSftpPlatform : std::uint8_t {
         Unknown,
         LinuxAmd64,
         LinuxArm64
@@ -140,77 +140,81 @@ namespace Foundation {
     // thread and single operation slot. False rejects without a callback.
     // An accepted query completes once, including on Close. The message is
     // borrowed for the callback. Failure always reports Unknown.
-    class ISftpDebugPlatformSession {
+    class ISftpPlatformSession {
     public:
         using fPlatform = std::function<void(
-            ISftpSession*, eSftpTransferError, eSftpDebugPlatform, const std::string&)>;
+            ISftpSession*, eSftpTransferError, eSftpPlatform, const std::string&)>;
 
-        virtual ~ISftpDebugPlatformSession() = default;
+        virtual ~ISftpPlatformSession() = default;
 
         // Runs only /usr/bin/uname -sm on the authenticated final endpoint.
         // Each call performs a fresh query. A successful result applies only
         // to this connection. Query again on a new upload connection.
-        virtual bool QueryDebugPlatform(const fPlatform& complete) = 0;
+        virtual bool QueryPlatform(const fPlatform& complete) = 0;
     };
 
-    enum class eSftpDebugStage : std::uint8_t {
+    enum class eSftpTransferStage : std::uint8_t {
         CacheCheck, // Linux destination, cache inventory and batch digests.
         Upload,     // Staging, including cache loans and local hash checks (even 0/0).
         Verify,     // Pre-launch LSTAT and content verification.
-        Launch,     // First pending or accepted launcher exec, not host readiness.
+        Launch,     // First pending or accepted exec, before process readiness.
         Cleanup     // Explicit cleanup or publish rollback, including cache returns.
     };
 
     // Optional, borrowed via dynamic_cast from ISftpSession*. Register and
     // receive on the Update thread. Replaces the session observer, {} clears
     // it. May run inline before the initiating call returns. May replace or
-    // clear itself, cancel the launcher or request Close. Close/disconnect
+    // clear itself, cancel the process or request Close. Close/disconnect
     // clears it. Clear before releasing captured state. No replay or result.
     // Temporary deployments only. First progress of each stage is immediate,
     // repeats require actual progress and are limited to one per 250 ms.
     // Launch fires at most once, after the first exec call. Polls, platform
-    // queries and running launcher I/O do not produce reports.
+    // queries and running process I/O do not produce reports.
     // The byte progress and operation completion callbacks remain independent.
-    class ISftpDebugProgressSession {
+    class ISftpProgressSession {
     public:
-        virtual ~ISftpDebugProgressSession() = default;
-        virtual void SetDebugProgress(std::function<void(eSftpDebugStage)> progress) = 0;
+        virtual ~ISftpProgressSession() = default;
+        virtual void SetTransferProgress(std::function<void(eSftpTransferStage)> progress) = 0;
     };
 
-    // Linux debug host stdin after StartLauncher, borrowed via dynamic_cast
+    // Linux process stdin after StartProcess, borrowed via dynamic_cast
     // from the verified ISftpSession. Raw chunks of 1 to 262144 bytes,
-    // no encoding or newline, ordered with SendLauncherLine. One chunk may be
+    // no encoding or newline, ordered with SendProcessLine. One chunk may be
     // in flight. Supply a nonempty callback. False rejects without a callback.
     // True delivers exactly one Update-thread callback, possibly inline.
-    // A true result means the entire chunk reached libssh2, not a host ACK.
-    // An unfinished write completes false before the launcher exit callback.
-    // The completion may submit the next chunk, cancel the host or close.
-    class ISftpDebugStreamSession {
+    // A true result means the entire chunk reached libssh2.
+    // An unfinished write completes false before the process exit callback.
+    // The completion may submit the next chunk, cancel the process or close.
+    class ISftpProcessStreamSession {
     public:
-        virtual ~ISftpDebugStreamSession() = default;
-        virtual bool WriteLauncher(std::string bytes, std::function<void(bool)> complete) = 0;
+        virtual ~ISftpProcessStreamSession() = default;
+        virtual bool WriteProcess(std::string bytes, std::function<void(bool)> complete) = 0;
     };
 
-    // Optional debug deployment. Borrow via dynamic_cast from the
+    struct SftpTemporaryOptions {
+        // Exact nonempty file in the manifest root. A filename only, no
+        // subdirectories, shell syntax or arguments. Windows requires .exe.
+        std::string _Executable;
+        // Optional private cache file relative to the destination parent.
+        // Only for single-file Linux transfers. Must be outside destination.
+        std::string _CachePath;
+    };
+
+    // Optional temporary transfer. Borrow via dynamic_cast from the
     // ISftpSession returned by ConnectSftpVerified. Uses the same Update
     // thread, SSH route and operation slot as Publish. No general command API.
-    class ISftpDebugSession {
+    class ISftpTemporarySession {
     public:
-        inline static constexpr char LauncherPath[] = "GameSproutDebugHost.exe";
-        inline static constexpr char LinuxLauncherPath[] = "GameSproutDebugHost";
-        using fLauncherLine = std::function<void(ISftpSession*, const std::string&)>;
-        using fLauncherExit = std::function<void(
+        using fProcessLine = std::function<void(ISftpSession*, const std::string&)>;
+        using fProcessExit = std::function<void(
             ISftpSession*, eSftpTransferError, int, const std::string&)>;
 
-        virtual ~ISftpDebugSession() = default;
+        virtual ~ISftpTemporarySession() = default;
 
-        // Absolute /C:/.../gs-play-<UUID> on Windows, /.../gs-play-<UUID> on
-        // Linux (one optional trailing slash). Windows expects LauncherPath.
-        // Linux requires a successful QueryDebugPlatform on this same session,
-        // exactly one nonempty LinuxLauncherPath and no payload files. Both
-        // the directory and host use mode 0700. Linux x64 may borrow
-        // verified content from a private .gamesprout-cache beside the
-        // destination. Progress counts acknowledged upload bytes and the
+        // Absolute /C:/... on Windows, /... on Linux (one optional trailing
+        // slash). Linux requires a successful QueryPlatform on this session.
+        // Linux directories and the selected executable use mode 0700,
+        // other files 0600. Progress counts acknowledged upload bytes and the
         // current transfer total, excluding confirmed cache hits. As Linux
         // scanning, verification and borrowing advance, time-throttled reports
         // can repeat unchanged values, even (0,0). Waiting alone does not
@@ -227,6 +231,7 @@ namespace Foundation {
         virtual bool PublishTemporary(
             std::string destination,
             std::vector<SftpPublishFile> files,
+            SftpTemporaryOptions options,
             const ISftpSession::fSftpUploadComplete& complete,
             const ISftpSession::fSftpUploadProgress& progress = {}) = 0;
 
@@ -234,16 +239,16 @@ namespace Foundation {
         // callback. True delivers one exit callback, including on Close.
         // Lines are borrowed UTF-8 without CR/LF. A normal channel close reports
         // None and the SSH exit status (including nonzero). -1 on failure.
-        virtual bool StartLauncher(const fLauncherLine& line, const fLauncherExit& exited) = 0;
-        // Accepted from StartLauncher until cancellation/EOF. False for an
+        virtual bool StartProcess(const fProcessLine& line, const fProcessExit& exited) = 0;
+        // Accepted from StartProcess until cancellation/EOF. False for an
         // invalid line, a full queue or no active launch. Adds LF on the wire.
         // Limit 32 KiB per line, 64 KiB including LF and 256 pending lines.
-        virtual bool SendLauncherLine(std::string line) = 0;
+        virtual bool SendProcessLine(std::string line) = 0;
         // Asynchronous cancellation. Closing stdin/channel is not proof that
         // the remote process exited. Wait for the exit callback before cleanup.
-        virtual bool CancelLauncher() = 0;
+        virtual bool CancelProcess() = 0;
         // Only recorded entries, never a caller-supplied path or ordinary
-        // Publish result. A verified Linux launcher may return to its private
+        // Publish result. A verified Linux file may return to its private
         // cache slot. Completion reports zero bytes and any residual path (cache=
         // is also supplied when a cache move cannot be confirmed).
         virtual bool CleanupTemporary(const ISftpSession::fSftpUploadComplete& complete) = 0;
