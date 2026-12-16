@@ -3,6 +3,7 @@
 
 #include "XLock.hpp"
 #include "SafeSystem.hpp"
+#include <type_traits>
 
 namespace FoundationUtils {
     namespace SafeQueue {
@@ -129,6 +130,41 @@ namespace FoundationUtils {
 
             std::atomic<uint64_t> _ReadCount;
             std::atomic<uint64_t> _WriteCount;
+        };
+
+        // Zero growth opts into a fixed ring. Exactly one producer calls
+        // TryPush, exactly one consumer calls Pull. A producer can reserve
+        // slots for control records without bypassing FIFO order.
+        template<typename T, int Size>
+        class SpscQueue<T, Size, 0> final {
+            static_assert(Size > 0 && (Size & (Size - 1)) == 0);
+            static_assert(std::is_trivially_copyable_v<T>);
+            static_assert(std::atomic<uint32_t>::is_always_lock_free);
+        public:
+            bool TryPush(const T& value, uint32_t reserve = 0) noexcept {
+                const auto write = _Write.load(std::memory_order_relaxed);
+                const auto used = write - _Read.load(std::memory_order_acquire);
+                if (reserve >= Size || used >= Size - reserve) return false;
+                _Slots[write & (Size - 1)] = value;
+                _Write.store(write + 1, std::memory_order_release);
+                return true;
+            }
+
+            bool Pull(T& value) noexcept {
+                const auto read = _Read.load(std::memory_order_relaxed);
+                if (read == _Write.load(std::memory_order_acquire)) return false;
+                value = _Slots[read & (Size - 1)];
+                _Read.store(read + 1, std::memory_order_release);
+                return true;
+            }
+
+        private:
+            T _Slots[Size];
+            // Separate producer and consumer cache lines.
+            alignas(64) std::atomic<uint32_t> _Write{0};
+            char _WritePadding[64 - sizeof(_Write)]{};
+            std::atomic<uint32_t> _Read{0};
+            char _ReadPadding[64 - sizeof(_Read)]{};
         };
     }
 }
