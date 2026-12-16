@@ -100,6 +100,59 @@ void TestLifecycle() {
     Check(!client.Poll(untouched) && !server.Poll(untouched), "Close left events");
 }
 
+void TestDirect() {
+    LocalTcp server, one, two, extra;
+    constexpr std::string_view loop = "127.0.0.1";
+    constexpr std::string_view invalid[] = {
+        "", "0.0.0.0", "0.0.0.1", "224.0.0.1", "239.1.2.3", "240.0.0.1",
+        "255.255.255.255", "192.168.0.255", "127.0.0.256", "127.0.0.1.",
+        "localhost", "::1", "+127.0.0.1", "127.0.0.01", "127.1", "127.0.0.1 ",
+        std::string_view("127.0.0.1\0x", 11)
+    };
+    for (auto text : invalid) {
+        Check(!server.ListenDirect(text, 0, 1) && server.Port() == 0 && !server.LastError().empty(),
+              "invalid listen address");
+        Check(!one.ConnectDirect(text, 1234) && one.Port() == 0 && !one.LastError().empty(),
+              "invalid connect address");
+    }
+    Check(!server.ListenDirect(loop, 0, 0) && !server.ListenDirect(loop, 0, LocalTcp::MaxPeers + 1) &&
+          !one.ConnectDirect(loop, 0), "direct limits");
+    Check(server.ListenDirect(loop, 0, 2) && server.Port(), "direct listen");
+    const auto port = server.Port();
+    const auto connect = [&](LocalTcp& client) {
+        Check(client.ConnectDirect(loop, port), "direct connect");
+        const auto outbound = Next(client, Kind::Connected, &server).Peer;
+        const auto inbound = Next(server, Kind::Connected, &client).Peer;
+        return std::pair{outbound, inbound};
+    };
+    const auto [a, first] = connect(one);
+    const auto [b, second] = connect(two);
+    Check(first != second && !server.Listen(0) && server.Port() == port, "direct peer identity");
+    Check(extra.ConnectDirect(loop, port), "direct extra connect");
+    Until([&] {
+        server.Pump();
+        extra.Pump();
+        LocalTcpEvent event;
+        while (extra.Poll(event)) if (event.Type == Kind::Disconnected) return true;
+        return false;
+    }, "third direct client not rejected");
+    Check(one.Send(a, Bytes{0, 1}) && two.Send(b, Bytes{2, 0}), "direct requests");
+    const auto req1 = Next(server, Kind::Frame, &one);
+    const auto req2 = Next(server, Kind::Frame, &two);
+    Check(req1.Peer == first && req1.Data == Bytes{0, 1} && req2.Peer == second &&
+          req2.Data == Bytes{2, 0}, "direct routing");
+    Check(server.Send(first, req2.Data) && server.Send(second, req1.Data), "direct responses");
+    Check(Next(one, Kind::Frame, &server).Data == req2.Data &&
+          Next(two, Kind::Frame, &server).Data == req1.Data, "direct responses swapped");
+    one.Close();
+    two.Close();
+    server.Close();
+    Check(server.Listen(0), "return to loopback listen");
+    std::uint32_t local, remote;
+    Pair(server, one, local, remote);
+    Check(local != first && local != second && remote != a, "old direct peer reused");
+}
+
 void TestSplitAndTruncatedFrames() {
     LocalTcp server;
     Check(server.Listen(0), "raw listener");
@@ -332,6 +385,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         TestLifecycle();
+        TestDirect();
         TestSplitAndTruncatedFrames();
         TestBackpressure();
         TestPeerLimit();

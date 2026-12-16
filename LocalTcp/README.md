@@ -1,6 +1,6 @@
-# 本机有序 TCP 帧通道
+# 有序 TCP 帧通道
 
-`LocalTcp` 面向同一台机器上运行的两个独立进程，只绑定和连接 `127.0.0.1`。独立静态目标只依赖 C++20 和系统套接字。无需启动 Foundation 的模块更新循环，通道也不会创建线程或调用业务回调。
+默认的 `Listen` 和 `Connect` 只绑定和连接 `127.0.0.1`。跨机器联调须由宿主明确调用 IPv4 直连接口。独立静态目标只依赖 C++20 和系统套接字。无需启动 Foundation 的模块更新循环，通道也不会创建线程或调用业务回调。
 
 ## 接入
 
@@ -18,6 +18,20 @@ target_link_libraries(Host PRIVATE Foundation::LocalTcp)
 3. 使用本端事件给出的非零 `Peer` 调用 `Send(peer, bytes)`。它只在当前实例中标识一次连接，两端的编号互不关联。入队成功后可释放输入。发送需要继续调用 `Pump()`，成功入队不承诺对端已收到。
 4. 每个 `Frame` 事件拥有一个完整的 `std::vector<std::uint8_t>`，同一连接的帧按发送顺序到达。下一次成功的 `Poll` 会覆盖传入的事件对象。要延后处理请先移走 `Data`。
 5. `Disconnected` 使该连接编号失效。正常关闭时 `Error` 为空，截断或套接字错误时含原因。客户端可重新 `Connect`，成功后使用新编号。通道不自动重试或重放旧消息。主动 `Disconnect(peer)` 也产生断开事件。调用 `Close()` 则丢弃所有待发数据和事件，释放连接和监听端口。
+
+## 指定 IPv4 直连
+
+服务端指定本机网卡的 IPv4 地址和监听端口。客户端使用可达的服务端 IPv4 地址和对应端口连接。下例用回环地址演示调用方式。
+
+    Foundation::LocalTcp server;
+    Foundation::LocalTcp client;
+    if (!server.ListenDirect("127.0.0.1", 0, 2)) return false;
+    if (!client.ConnectDirect("127.0.0.1", server.Port())) return false;
+
+- ListenDirect(numericIpv4, port, maxPeers) 只绑定指定地址。绑定失败直接报告错误，不切换到全网卡监听。端口 0 让系统分配，最大连接数为 1 到 32。ConnectDirect(numericIpv4, port) 要求非零端口。
+- 地址须使用四段点分十进制数字，不解析域名，不接受空白、前导零、嵌入的空字符、IPv6、首段为 0、组播或保留地址。有限广播和末段为 255 的常用广播地址均拒绝。通道不推测网络掩码，宿主须选择实际单播地址。
+- 两端使用非阻塞 TCP 并启用 TCP_NODELAY。收发预算、帧大小、错误、连接编号及断开语义与回环通道一致。监听成功后由宿主继续 Pump 和 Poll，未收到 Connected 前不能提交数据。
+- 直连传输为明文，通道不做身份认证、密钥交换或防火墙修改。仅用于受信任的测试网络。宿主负责准入与业务校验。旧的 Listen 仍拒绝来源不是 127.0.0.1 的连接。
 
 ## 帧边界与背压
 
@@ -37,4 +51,4 @@ cmake --build $build --config Release --parallel 3
 ctest --test-dir $build -C Release --output-on-failure
 ```
 
-[独立检查](Tests/LocalTcpChecks.cpp)覆盖隐藏子进程往返、半包与粘包、截断和超长帧、发送和接收队列饱和、断线重连、32 路并发与超限连接。
+[独立检查](Tests/LocalTcpChecks.cpp)覆盖指定地址直连的双客户端回环往返、地址拒绝、连接限额、回到本机模式、隐藏子进程往返、半包与粘包、截断和超长帧、发送和接收队列饱和、断线重连、32 路并发与超限连接。

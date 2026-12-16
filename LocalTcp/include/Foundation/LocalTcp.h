@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Foundation {
@@ -39,6 +40,11 @@ public:
     // Disconnected event the client can call Connect again without Close.
     bool Listen(std::uint16_t port, std::uint32_t maxPeers = MaxPeers);
     bool Connect(std::uint16_t port);
+    // Explicit plaintext TCP for trusted test networks. Numeric unicast
+    // IPv4 only. Bind the supplied address without a wildcard fallback.
+    // Same nonblocking Pump, event ordering and queue limits as loopback.
+    bool ListenDirect(std::string_view numericIpv4, std::uint16_t port, std::uint32_t maxPeers);
+    bool ConnectDirect(std::string_view numericIpv4, std::uint16_t port);
     std::uint16_t Port() const; // bound server port or current client destination, otherwise 0
 
     // Call once per host tick, then drain Poll. Full receive queues pause

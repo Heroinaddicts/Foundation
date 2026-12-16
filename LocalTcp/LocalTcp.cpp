@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstring>
 #include <deque>
 #include <utility>
@@ -66,12 +67,27 @@ bool ConfigureStream(Socket s) {
     return NonBlocking(s) && Option(s, IPPROTO_TCP, TCP_NODELAY);
 }
 
-sockaddr_in Loopback(std::uint16_t port) {
-    sockaddr_in address{};
+// Parse the entire view, including any embedded NUL. No DNS or abbreviated
+// numeric forms. Only the caller knows the actual subnet prefix.
+bool Address(std::string_view text, std::uint16_t port, sockaddr_in& address) {
+    std::uint32_t ip = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto dot = text.find('.');
+        if ((dot == text.npos) != (i == 3)) return false;
+        const auto part = text.substr(0, dot);
+        if (part.empty() || part.size() > 3 || (part.size() > 1 && part.front() == '0')) return false;
+        unsigned octet = 0;
+        const auto end = part.data() + part.size();
+        const auto result = std::from_chars(part.data(), end, octet);
+        if (result.ec != std::errc{} || result.ptr != end || octet > 255) return false;
+        ip = (ip << 8) | octet;
+        if (i < 3) text.remove_prefix(dot + 1);
+    }
+    if ((ip >> 24) == 0 || (ip >> 24) >= 224 || (ip & 255) == 255) return false;
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr.s_addr = htonl(ip);
     address.sin_port = htons(port);
-    return address;
+    return true;
 }
 
 std::string Failure(const char* operation, int error) {
@@ -141,6 +157,7 @@ struct LocalTcp::State {
     };
 
     Socket Listener = Invalid;
+    bool LoopbackOnly = true;
     std::uint16_t Port = 0;
     std::uint32_t Limit = 0;
     std::uint32_t NextId = 0;
@@ -225,7 +242,7 @@ struct LocalTcp::State {
                 if (!Retry(error)) Fail(Failure("accept", error));
                 return;
             }
-            if (Active >= Limit || address.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
+            if (Active >= Limit || (LoopbackOnly && address.sin_addr.s_addr != htonl(INADDR_LOOPBACK))) {
                 CloseSocket(s);
                 continue;
             }
@@ -320,7 +337,15 @@ LocalTcp::~LocalTcp() {
 }
 
 bool LocalTcp::Listen(std::uint16_t port, std::uint32_t maxPeers) {
+    if (!ListenDirect("127.0.0.1", port, maxPeers)) return false;
+    _State->LoopbackOnly = true;
+    return true;
+}
+
+bool LocalTcp::ListenDirect(std::string_view numericIpv4, std::uint16_t port, std::uint32_t maxPeers) {
     auto& state = *_State;
+    sockaddr_in address{};
+    if (!Address(numericIpv4, port, address)) return state.Fail("invalid listen IPv4 unicast address");
     if (!maxPeers || maxPeers > MaxPeers) return state.Fail("maxPeers must be in [1,32]");
     if (!state.Begin()) return false;
     const Socket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -330,7 +355,6 @@ bool LocalTcp::Listen(std::uint16_t port, std::uint32_t maxPeers) {
         return state.FailSocket(s, "exclusive bind setup", SocketError());
 #endif
     if (!NonBlocking(s)) return state.FailSocket(s, "nonblocking listener", SocketError());
-    auto address = Loopback(port);
     if (bind(s, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
         return state.FailSocket(s, "bind", SocketError());
     if (listen(s, static_cast<int>(maxPeers)) != 0)
@@ -340,19 +364,25 @@ bool LocalTcp::Listen(std::uint16_t port, std::uint32_t maxPeers) {
         return state.FailSocket(s, "getsockname", SocketError());
     state.Port = ntohs(address.sin_port);
     state.Limit = maxPeers;
+    state.LoopbackOnly = false;
     state.Listener = s;
     return true;
 }
 
 bool LocalTcp::Connect(std::uint16_t port) {
+    return ConnectDirect("127.0.0.1", port);
+}
+
+bool LocalTcp::ConnectDirect(std::string_view numericIpv4, std::uint16_t port) {
     auto& state = *_State;
+    sockaddr_in address{};
+    if (!Address(numericIpv4, port, address)) return state.Fail("invalid destination IPv4 unicast address");
     if (!port) return state.Fail("destination port must be nonzero");
     if (!state.Begin()) return false;
     if (!state.Room(2)) return state.Fail("poll pending events first");
     const Socket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == Invalid) return state.Fail(Failure("socket", SocketError()));
     if (!ConfigureStream(s)) return state.FailSocket(s, "stream setup", SocketError());
-    auto address = Loopback(port);
     const bool pending = connect(s, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0;
     if (pending) {
         const int error = SocketError();
@@ -428,6 +458,7 @@ void LocalTcp::Close() {
     auto& state = *_State;
     CloseSocket(state.Listener);
     state.Listener = Invalid;
+    state.LoopbackOnly = true;
     for (auto& c : state.Peers) if (c.Id) c.Reset();
     for (std::size_t i = 0; i < state.Count; ++i)
         state.Events[(state.First + i) % MaxPendingEvents] = {};
