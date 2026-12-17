@@ -1,3 +1,17 @@
+Run the crash artifact settings checks in a dedicated build directory:
+
+```sh
+cmake -S Tests/DumpSettings -B Bin/DumpChecks
+cmake --build Bin/DumpChecks --config Release
+ctest --test-dir Bin/DumpChecks -C Release --output-on-failure
+```
+
+Call `FoundationUtils::XDumper::GetInstance({"dumps", "session-12", "1"})`
+once before starting worker threads. The first call selects the artifact
+root, run identifier and generation. The strings only need to live through
+that call. Without arguments the defaults remain `Dump`, `unmanaged`
+and `unknown`. Both checks verify directory creation without raising a crash.
+
 Run the focused manual ownership regression check from the Foundation directory:
 
 ```sh

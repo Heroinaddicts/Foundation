@@ -12,18 +12,25 @@
 #endif // defined(_WIN32)
 
 namespace FoundationUtils {
+    // UTF-8 strings are borrowed only during first initialization.
+    struct DumpSettings final {
+        const char* ArtifactRoot = nullptr;
+        const char* RunId = nullptr;
+        const char* Generation = nullptr;
+    };
+
     class XDumper {
     public:
+        // The first call chooses the process settings. Configure before starting workers.
         static XDumper& GetInstance();
+        static XDumper& GetInstance(const DumpSettings& settings);
         ~XDumper();
 
-        // Compatibility entry point. When FOUNDATION_CRASH_ARTIFACT_DIR is set, the
-        // supplied path contributes the file name while the monitor-owned per-run
-        // artifact directory remains authoritative.
+        // With an explicit artifact root, Windows only takes the file name.
         void SetDumpFilename(const char* dumpName);
 
     private:
-        XDumper();
+        explicit XDumper(const DumpSettings& settings);
         XDumper(const XDumper& rhs) = delete;
         XDumper& operator=(const XDumper& rhs) = delete;
 
@@ -38,7 +45,7 @@ namespace FoundationUtils {
 
 #if !defined(_WIN32)
         static void EnableCoreDump();
-        static void PreparePosixCrashContext();
+        static void PreparePosixCrashContext(const DumpSettings& settings);
 #endif // !defined(_WIN32)
     };
 }
@@ -71,29 +78,10 @@ namespace FoundationUtils {
 
 namespace {
     constexpr std::size_t s_PathCapacity = 32768U;
-    constexpr std::size_t s_EnvironmentValueCapacity = 4096U;
 
 #if !defined(_WIN32)
     char s_DumpName[s_PathCapacity] = {};
     char s_ArtifactDirectoryName[s_PathCapacity] = {};
-
-    const char* ReadFirstEnvironmentValue(
-        const char* primaryName,
-        const char* compatibilityName = nullptr
-    ) {
-        const char* value = std::getenv(primaryName);
-        if (value != nullptr && value[0] != '\0') {
-            return value;
-        }
-
-        if (compatibilityName != nullptr) {
-            value = std::getenv(compatibilityName);
-            if (value != nullptr && value[0] != '\0') {
-                return value;
-            }
-        }
-        return nullptr;
-    }
 
     std::string SanitizePathSegment(const char* value, const char* fallback) {
         if (value == nullptr || value[0] == '\0') {
@@ -123,21 +111,11 @@ namespace {
         return result;
     }
 
-    std::filesystem::path BuildPerRunArtifactDirectory() {
-        const char* artifactRoot = ReadFirstEnvironmentValue("FOUNDATION_CRASH_ARTIFACT_DIR");
-        if (artifactRoot == nullptr) {
-            artifactRoot = "Dump";
-        }
-
-        const char* runId = ReadFirstEnvironmentValue("FOUNDATION_RUN_ID", "FOUNDATION_MONITOR_RUN_ID");
-        const char* generation = ReadFirstEnvironmentValue("FOUNDATION_RUN_GENERATION", "FOUNDATION_MONITOR_GENERATION");
-        if (generation == nullptr) {
-            generation = ReadFirstEnvironmentValue("FOUNDATION_GENERATION");
-        }
-
-        return std::filesystem::u8path(artifactRoot) /
-            SanitizePathSegment(runId, "unmanaged") /
-            ("generation-" + SanitizePathSegment(generation, "unknown"));
+    std::filesystem::path BuildPerRunArtifactDirectory(const FoundationUtils::DumpSettings& settings) {
+        const char* root = settings.ArtifactRoot;
+        return std::filesystem::path(root && *root ? root : "Dump") /
+            SanitizePathSegment(settings.RunId, "unmanaged") /
+            ("generation-" + SanitizePathSegment(settings.Generation, "unknown"));
     }
 
     bool CopyPathToBuffer(const std::filesystem::path& path, char* destination, const std::size_t destinationSize) {
@@ -151,13 +129,14 @@ namespace {
 #endif // !defined(_WIN32)
 
 #if defined(_WIN32)
+    constexpr std::size_t s_MetadataValueCapacity = 4096U;
     wchar_t s_DumpNameWindows[s_PathCapacity] = {};
     wchar_t s_RunArtifactDirectoryWindows[s_PathCapacity] = {};
     wchar_t s_ActualDumpPathWindows[s_PathCapacity] = {};
     wchar_t s_MetadataPathWindows[s_PathCapacity] = {};
-    wchar_t s_RunIdWindows[s_EnvironmentValueCapacity] = L"unmanaged";
-    wchar_t s_GenerationWindows[s_EnvironmentValueCapacity] = L"unknown";
-    char s_MetadataUtf8Buffer[s_EnvironmentValueCapacity * 3U] = {};
+    wchar_t s_RunIdWindows[s_MetadataValueCapacity] = L"unmanaged";
+    wchar_t s_GenerationWindows[s_MetadataValueCapacity] = L"unknown";
+    char s_MetadataUtf8Buffer[s_MetadataValueCapacity * 3U] = {};
     bool s_HasConfiguredArtifactRoot = false;
     volatile LONG s_DumpInProgress = 0;
     volatile LONG s_CollisionSequence = 0;
@@ -188,28 +167,6 @@ namespace {
             destination,
             static_cast<int>(destinationCapacity)
         ) > 0;
-    }
-
-    bool ReadEnvironmentWide(const wchar_t* name, wchar_t* destination, const DWORD destinationCapacity) {
-        const DWORD length = ::GetEnvironmentVariableW(name, destination, destinationCapacity);
-        if (length == 0U || length >= destinationCapacity) {
-            destination[0] = L'\0';
-            return false;
-        }
-        return true;
-    }
-
-    bool ReadFirstEnvironmentWide(
-        const wchar_t* primaryName,
-        const wchar_t* compatibilityName,
-        wchar_t* destination,
-        const DWORD destinationCapacity
-    ) {
-        if (ReadEnvironmentWide(primaryName, destination, destinationCapacity)) {
-            return true;
-        }
-        return compatibilityName != nullptr &&
-            ReadEnvironmentWide(compatibilityName, destination, destinationCapacity);
     }
 
     std::uint64_t HashWideString(const wchar_t* value) {
@@ -269,35 +226,15 @@ namespace {
         return SUCCEEDED(::StringCchCatW(path, pathCapacity, component));
     }
 
-    void InitializeWindowsArtifactPaths() {
+    void InitializeWindowsArtifactPaths(const FoundationUtils::DumpSettings& settings) {
         wchar_t artifactRoot[s_PathCapacity] = L"Dump";
-        wchar_t environmentValue[s_PathCapacity] = {};
-        if (ReadEnvironmentWide(L"FOUNDATION_CRASH_ARTIFACT_DIR", environmentValue, static_cast<DWORD>(std::size(environmentValue)))) {
-            (void)::StringCchCopyW(artifactRoot, std::size(artifactRoot), environmentValue);
-            s_HasConfiguredArtifactRoot = true;
+        s_HasConfiguredArtifactRoot = settings.ArtifactRoot && *settings.ArtifactRoot &&
+            ConvertUtf8ToWide(settings.ArtifactRoot, artifactRoot, std::size(artifactRoot));
+        if (settings.RunId && *settings.RunId) {
+            (void)ConvertUtf8ToWide(settings.RunId, s_RunIdWindows, std::size(s_RunIdWindows));
         }
-
-        if (!ReadFirstEnvironmentWide(
-            L"FOUNDATION_RUN_ID",
-            L"FOUNDATION_MONITOR_RUN_ID",
-            s_RunIdWindows,
-            static_cast<DWORD>(std::size(s_RunIdWindows))
-        )) {
-            (void)::StringCchCopyW(s_RunIdWindows, std::size(s_RunIdWindows), L"unmanaged");
-        }
-        if (!ReadFirstEnvironmentWide(
-            L"FOUNDATION_RUN_GENERATION",
-            L"FOUNDATION_MONITOR_GENERATION",
-            s_GenerationWindows,
-            static_cast<DWORD>(std::size(s_GenerationWindows))
-        )) {
-            if (!ReadEnvironmentWide(
-                L"FOUNDATION_GENERATION",
-                s_GenerationWindows,
-                static_cast<DWORD>(std::size(s_GenerationWindows))
-            )) {
-                (void)::StringCchCopyW(s_GenerationWindows, std::size(s_GenerationWindows), L"unknown");
-            }
+        if (settings.Generation && *settings.Generation) {
+            (void)ConvertUtf8ToWide(settings.Generation, s_GenerationWindows, std::size(s_GenerationWindows));
         }
 
         wchar_t runSegment[128] = {};
@@ -587,24 +524,20 @@ namespace {
         }
     }
 
-    void WritePosixContextSummary(const std::filesystem::path& artifactDirectory) {
+    void WritePosixContextSummary(const std::filesystem::path& artifactDirectory, const FoundationUtils::DumpSettings& settings) {
         std::ofstream output(artifactDirectory / "core-context.txt", std::ios::binary | std::ios::trunc);
         if (!output) {
             return;
         }
 
-        const char* runId = ReadFirstEnvironmentValue("FOUNDATION_RUN_ID", "FOUNDATION_MONITOR_RUN_ID");
-        const char* generation = ReadFirstEnvironmentValue("FOUNDATION_RUN_GENERATION", "FOUNDATION_MONITOR_GENERATION");
-        if (generation == nullptr) {
-            generation = ReadFirstEnvironmentValue("FOUNDATION_GENERATION");
-        }
-
+        const char* runId = settings.RunId;
+        const char* generation = settings.Generation;
         struct rlimit coreLimit = {};
         const int limitStatus = ::getrlimit(RLIMIT_CORE, &coreLimit);
         output << "format_version=1\n"
             << "artifact_kind=posix_core_context\n"
-            << "run_id=" << (runId == nullptr ? "unmanaged" : runId) << '\n'
-            << "generation=" << (generation == nullptr ? "unknown" : generation) << '\n'
+            << "run_id=" << (runId == nullptr || !*runId ? "unmanaged" : runId) << '\n'
+            << "generation=" << (generation == nullptr || !*generation ? "unknown" : generation) << '\n'
             << "process_id=" << static_cast<unsigned long long>(::getpid()) << '\n'
             << "rlimit_core_read_status=" << limitStatus << '\n';
         if (limitStatus == 0) {
@@ -623,7 +556,11 @@ namespace {
 
 namespace FoundationUtils {
     XDumper& XDumper::GetInstance() {
-        static XDumper s_Dumper;
+        return GetInstance(DumpSettings{});
+    }
+
+    XDumper& XDumper::GetInstance(const DumpSettings& settings) {
+        static XDumper s_Dumper(settings);
         return s_Dumper;
     }
 
@@ -631,7 +568,7 @@ namespace FoundationUtils {
 #if defined(_WIN32)
         const std::filesystem::path dumpPath(s_DumpNameWindows);
 #else
-        const std::filesystem::path dumpPath = std::filesystem::u8path(s_DumpName);
+        const std::filesystem::path dumpPath(s_DumpName);
 #endif
         const std::filesystem::path dumpDirectory = dumpPath.parent_path();
         if (dumpDirectory.empty()) {
@@ -649,15 +586,15 @@ namespace FoundationUtils {
 #endif // defined(_WIN32)
     }
 
-    XDumper::XDumper()
+    XDumper::XDumper(const DumpSettings& settings)
 #if defined(_WIN32)
         : _PreviousFilter(nullptr)
 #endif // defined(_WIN32)
     {
 #if defined(_WIN32)
-        InitializeWindowsArtifactPaths();
+        InitializeWindowsArtifactPaths(settings);
 #else
-        const std::filesystem::path artifactDirectory = BuildPerRunArtifactDirectory();
+        const std::filesystem::path artifactDirectory = BuildPerRunArtifactDirectory(settings);
         (void)CopyPathToBuffer(artifactDirectory, s_ArtifactDirectoryName, sizeof(s_ArtifactDirectoryName));
         (void)CopyPathToBuffer(artifactDirectory / "core", s_DumpName, sizeof(s_DumpName));
 #endif
@@ -669,7 +606,7 @@ namespace FoundationUtils {
 
 #if !defined(_WIN32)
         EnableCoreDump();
-        PreparePosixCrashContext();
+        PreparePosixCrashContext(settings);
 #endif // !defined(_WIN32)
     }
 
@@ -798,19 +735,19 @@ namespace FoundationUtils {
 #endif // defined(__linux__)
     }
 
-    void XDumper::PreparePosixCrashContext() {
+    void XDumper::PreparePosixCrashContext(const DumpSettings& settings) {
         if (s_ArtifactDirectoryName[0] == '\0') {
             return;
         }
 
-        const std::filesystem::path artifactDirectory = std::filesystem::u8path(s_ArtifactDirectoryName);
+        const std::filesystem::path artifactDirectory(s_ArtifactDirectoryName);
         std::error_code errorCode;
         std::filesystem::create_directories(artifactDirectory, errorCode);
         if (errorCode) {
             return;
         }
 
-        WritePosixContextSummary(artifactDirectory);
+        WritePosixContextSummary(artifactDirectory, settings);
 #if defined(Linux) || defined(__linux__)
         CopyDiagnosticFile("/proc/sys/kernel/core_pattern", artifactDirectory / "core_pattern.txt");
         CopyDiagnosticFile("/proc/self/status", artifactDirectory / "proc-status.txt");
