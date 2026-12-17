@@ -100,11 +100,70 @@ void TestLifecycle() {
     Check(!client.Poll(untouched) && !server.Poll(untouched), "Close left events");
 }
 
+void TestWildcardListener() {
+    LocalTcp server, client;
+    constexpr std::string_view any = "0.0.0.0";
+    // TEST-NET-1 is not assigned on the isolated test host. A fallback
+    // to INADDR_ANY would erroneously succeed on an ephemeral port.
+    Check(!server.ListenDirect("192.0.2.1", 0, 1) && !server.Port() &&
+          server.LastError().starts_with("bind failed"), "unavailable bind must not fall back");
+    Check(!server.ListenDirect(any, 0, 0) && !server.ListenDirect(any, 0, LocalTcp::MaxPeers + 1),
+          "wildcard limits");
+    Check(server.ListenDirect(any, 0, 1) && server.Port(), "explicit IPv4 wildcard");
+    const auto port = server.Port();
+    LocalTcp other;
+    Check(!other.ListenDirect(any, port, 1) && !other.Listen(port) &&
+          !other.ListenDirect("127.0.0.1", port, 1) && !other.Port(), "active listener must stay exclusive");
+    Check(!client.ConnectDirect(any, server.Port()) && !client.Port() &&
+          client.LastError() == "invalid destination IPv4 unicast address", "wildcard destination");
+    Check(client.ConnectDirect("127.0.0.1", server.Port()), "loopback to wildcard");
+    const auto outbound = Next(client, Kind::Connected, &server).Peer;
+    const auto inbound = Next(server, Kind::Connected, &client).Peer;
+    Check(client.Send(outbound, Bytes{7, 0, 9}), "send to wildcard");
+    const auto frame = Next(server, Kind::Frame, &client);
+    Check(frame.Peer == inbound && frame.Data == Bytes{7, 0, 9}, "wildcard receive");
+    Check(server.Send(inbound, frame.Data), "wildcard echo");
+    const auto echo = Next(client, Kind::Frame, &server);
+    Check(echo.Peer == outbound && echo.Data == frame.Data, "wildcard response");
+    server.Close();
+    Check(Next(client, Kind::Disconnected).Error.empty(), "server initiates orderly close");
+    client.Close();
+    Check(server.Listen(0), "loopback after wildcard");
+    std::uint32_t local, remote;
+    Pair(server, client, local, remote);
+}
+
+#if defined(__linux__)
+void TestDirectRestart() {
+    constexpr std::string_view addresses[] = {"0.0.0.0", "127.0.0.1"};
+    for (const auto from : addresses) {
+        for (const auto to : addresses) {
+            LocalTcp server, client, next;
+            Check(server.ListenDirect(from, 0, 1), "initial direct listener");
+            const auto port = server.Port();
+            Check(!next.ListenDirect(to, port, 1), "direct restart must not share active port");
+            std::uint32_t local, remote;
+            Pair(server, client, local, remote);
+            server.Close();
+            Check(Next(client, Kind::Disconnected).Error.empty(), "orderly server close");
+            // The old server socket is in TIME_WAIT. Do not sleep or change the port.
+            Check(next.ListenDirect(to, port, 1) && next.Port() == port, "same-port direct restart");
+            Check(!server.ListenDirect(from, port, 1), "restarted listener must stay exclusive");
+            Pair(next, client, local, remote);
+            Check(client.Send(remote, Bytes{42}), "send after direct restart");
+            const auto frame = Next(next, Kind::Frame, &client);
+            Check(frame.Peer == local && frame.Data == Bytes{42}, "frame after direct restart");
+        }
+    }
+}
+#endif
+
 void TestDirect() {
     LocalTcp server, one, two, extra;
     constexpr std::string_view loop = "127.0.0.1";
     constexpr std::string_view invalid[] = {
-        "", "0.0.0.0", "0.0.0.1", "224.0.0.1", "239.1.2.3", "240.0.0.1",
+        "", "0.0.0.1", "224.0.0.1", "239.1.2.3", "240.0.0.1",
+        "0", "0.0.0.00", "0.0.0.0 ", " 0.0.0.0", std::string_view("0.0.0.0\0", 8),
         "255.255.255.255", "192.168.0.255", "127.0.0.256", "127.0.0.1.",
         "localhost", "::1", "+127.0.0.1", "127.0.0.01", "127.1", "127.0.0.1 ",
         std::string_view("127.0.0.1\0x", 11)
@@ -386,6 +445,10 @@ int main(int argc, char** argv) {
         }
         TestLifecycle();
         TestDirect();
+        TestWildcardListener();
+#if defined(__linux__)
+        TestDirectRestart();
+#endif
         TestSplitAndTruncatedFrames();
         TestBackpressure();
         TestPeerLimit();

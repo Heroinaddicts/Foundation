@@ -21,15 +21,16 @@ target_link_libraries(Host PRIVATE Foundation::LocalTcp)
 
 ## 指定 IPv4 直连
 
-服务端指定本机网卡的 IPv4 地址和监听端口。客户端使用可达的服务端 IPv4 地址和对应端口连接。下例用回环地址演示调用方式。
+服务端可以指定本机网卡的 IPv4 地址，也可以显式传入 `"0.0.0.0"` 监听所有本地 IPv4 接口。后者可能允许其他机器连接。只需本机通信时使用 `Listen`。客户端必须指定可达的服务端单播地址。下例监听所有 IPv4 接口，并通过回环地址连接。
 
     Foundation::LocalTcp server;
     Foundation::LocalTcp client;
-    if (!server.ListenDirect("127.0.0.1", 0, 2)) return false;
+    if (!server.ListenDirect("0.0.0.0", 0, 2)) return false;
     if (!client.ConnectDirect("127.0.0.1", server.Port())) return false;
 
 - ListenDirect(numericIpv4, port, maxPeers) 只绑定指定地址。绑定失败直接报告错误，不切换到全网卡监听。端口 0 让系统分配，最大连接数为 1 到 32。ConnectDirect(numericIpv4, port) 要求非零端口。
-- 地址须使用四段点分十进制数字，不解析域名，不接受空白、前导零、嵌入的空字符、IPv6、首段为 0、组播或保留地址。有限广播和末段为 255 的常用广播地址均拒绝。通道不推测网络掩码，宿主须选择实际单播地址。
+- 只有 `ListenDirect` 接受完整字面量 `"0.0.0.0"`，`ConnectDirect` 始终拒绝它。其余地址须为四段点分十进制数字，不解析域名，不接受空白、前导零、嵌入的空字符、IPv6、首段为 0、组播或保留地址。有限广播和末段为 255 的常用广播地址均拒绝。通道不推测网络掩码，宿主须选择实际单播地址。
+- Linux 的 `ListenDirect` 对指定单播地址和通配地址都在绑定前设置 `SO_REUSEADDR`，包括显式指定的 `127.0.0.1`。前后两次监听都启用了此选项时，服务端主动关闭后可在旧连接处于 `TIME_WAIT` 期间重绑原端口。仍在监听的相同端点不能共享，不启用 `SO_REUSEPORT`。旧进程未启用该选项、设置失败或端口仍被占用时，应检查返回值和 `LastError()`。普通 `Listen` 和其他平台的端口复用策略保持原样。
 - 两端使用非阻塞 TCP 并启用 TCP_NODELAY。收发预算、帧大小、错误、连接编号及断开语义与回环通道一致。监听成功后由宿主继续 Pump 和 Poll，未收到 Connected 前不能提交数据。
 - 直连传输为明文，通道不做身份认证、密钥交换或防火墙修改。仅用于受信任的测试网络。宿主负责准入与业务校验。旧的 Listen 仍拒绝来源不是 127.0.0.1 的连接。
 
@@ -51,4 +52,6 @@ cmake --build $build --config Release --parallel 3
 ctest --test-dir $build -C Release --output-on-failure
 ```
 
-[独立检查](Tests/LocalTcpChecks.cpp)覆盖指定地址直连的双客户端回环往返、地址拒绝、连接限额、回到本机模式、隐藏子进程往返、半包与粘包、截断和超长帧、发送和接收队列饱和、断线重连、32 路并发与超限连接。
+[独立检查](Tests/LocalTcpChecks.cpp)覆盖显式通配监听与回环往返、拒绝通配目的地址、指定不可用地址时不回退、双客户端直连、连接限额、回到本机模式、隐藏子进程往返、半包与粘包、截断和超长帧、发送和接收队列饱和、断线重连、32 路并发与超限连接。不可用地址用例要求测试主机未分配 `192.0.2.1` 且禁止绑定非本机地址。
+
+Linux 额外覆盖 `0.0.0.0` 与 `127.0.0.1` 两种直连地址的四种重启组合。服务端主动关闭，客户端收到正常断开后，下一实例立即绑定原端口并收帧。重启前后均验证活跃监听不可共享。

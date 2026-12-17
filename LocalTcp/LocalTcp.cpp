@@ -337,15 +337,25 @@ LocalTcp::~LocalTcp() {
 }
 
 bool LocalTcp::Listen(std::uint16_t port, std::uint32_t maxPeers) {
-    if (!ListenDirect("127.0.0.1", port, maxPeers)) return false;
-    _State->LoopbackOnly = true;
-    return true;
+    return StartListener("127.0.0.1", port, maxPeers, true);
 }
 
 bool LocalTcp::ListenDirect(std::string_view numericIpv4, std::uint16_t port, std::uint32_t maxPeers) {
+    return StartListener(numericIpv4, port, maxPeers, false);
+}
+
+bool LocalTcp::StartListener(std::string_view numericIpv4, std::uint16_t port,
+                             std::uint32_t maxPeers, bool loopbackOnly) {
     auto& state = *_State;
     sockaddr_in address{};
-    if (!Address(numericIpv4, port, address)) return state.Fail("invalid listen IPv4 unicast address");
+    const bool wildcard = numericIpv4 == "0.0.0.0";
+    if (wildcard) {
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_ANY);
+        address.sin_port = htons(port);
+    } else if (!Address(numericIpv4, port, address)) {
+        return state.Fail("invalid listen IPv4 unicast address");
+    }
     if (!maxPeers || maxPeers > MaxPeers) return state.Fail("maxPeers must be in [1,32]");
     if (!state.Begin()) return false;
     const Socket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -353,6 +363,11 @@ bool LocalTcp::ListenDirect(std::string_view numericIpv4, std::uint16_t port, st
 #ifdef _WIN32
     if (!Option(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE))
         return state.FailSocket(s, "exclusive bind setup", SocketError());
+#elif defined(__linux__)
+    // Both generations must opt in before bind to restart during TIME_WAIT.
+    // Keep active listeners exclusive. Never use SO_REUSEPORT.
+    if (!loopbackOnly && !Option(s, SOL_SOCKET, SO_REUSEADDR))
+        return state.FailSocket(s, "direct reuse setup", SocketError());
 #endif
     if (!NonBlocking(s)) return state.FailSocket(s, "nonblocking listener", SocketError());
     if (bind(s, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
@@ -364,7 +379,7 @@ bool LocalTcp::ListenDirect(std::string_view numericIpv4, std::uint16_t port, st
         return state.FailSocket(s, "getsockname", SocketError());
     state.Port = ntohs(address.sin_port);
     state.Limit = maxPeers;
-    state.LoopbackOnly = false;
+    state.LoopbackOnly = loopbackOnly;
     state.Listener = s;
     return true;
 }

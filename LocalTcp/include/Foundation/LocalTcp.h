@@ -40,10 +40,13 @@ public:
     // Disconnected event the client can call Connect again without Close.
     bool Listen(std::uint16_t port, std::uint32_t maxPeers = MaxPeers);
     bool Connect(std::uint16_t port);
-    // Explicit plaintext TCP for trusted test networks. Numeric unicast
-    // IPv4 only. Bind the supplied address without a wildcard fallback.
-    // Same nonblocking Pump, event ordering and queue limits as loopback.
+    // Explicit plaintext TCP for trusted test networks. ListenDirect binds
+    // the given numeric IPv4 address, or all local IPv4 interfaces only for
+    // the exact literal "0.0.0.0". A failed bind never retries on a wildcard.
+    // On Linux all ListenDirect addresses set SO_REUSEADDR before bind for
+    // restart across TIME_WAIT. Listen keeps its original loopback policy.
     bool ListenDirect(std::string_view numericIpv4, std::uint16_t port, std::uint32_t maxPeers);
+    // Use a numeric IPv4 unicast destination and a nonzero port. Never "0.0.0.0".
     bool ConnectDirect(std::string_view numericIpv4, std::uint16_t port);
     std::uint16_t Port() const; // bound server port or current client destination, otherwise 0
 
@@ -64,6 +67,8 @@ public:
     const std::string& LastError() const;
 
 private:
+    bool StartListener(std::string_view numericIpv4, std::uint16_t port,
+                       std::uint32_t maxPeers, bool loopbackOnly);
     struct State;
     State* _State;
 };
