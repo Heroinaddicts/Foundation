@@ -117,7 +117,7 @@ namespace Foundation::Udp {
 
     bool Pipe::Enqueue(const sockaddr_in& to, const void* data, int size) {
         State& state = Port.Owner;
-        if (!state.Owner.OnOwner() || Closing || Finished || (size && !data)) return false;
+        if (!state.Owner.OnOwner() || !state.Owner._Running || Closing || Finished || (size && !data)) return false;
         Message* block = Message::Allocate(state.Sending, size, to);
         if (!block) return false;
         if (size) std::memcpy(block->Data(), data, size);
@@ -142,7 +142,7 @@ namespace Foundation::Udp {
         Server->_Port = 0;
         Server = nullptr;
         Port.ListenerId = 0;
-        if (Port.Owner.Owner._Foundation) Port.Owner.Owner.Wake();
+        if (Port.Owner.Owner._Running) Port.Owner.Owner.Wake();
     }
 
     void Endpoint::Append(Pipe* pipe) {
@@ -234,7 +234,7 @@ namespace Foundation::Udp {
         IReliableUdper* target;
         try { target = server->OnMallocReliableUdper(pipe.RemoteIp(), ntohs(pipe.Remote.sin_port)); }
         catch (...) { pipe.Close(); throw; }
-        if (!Owner._Foundation) return;
+        if (!Owner._Running) return;
         if (!target || target->_Pipe) { pipe.Close(); return; }
         pipe.Bind(nullptr, target);
     }
@@ -244,11 +244,11 @@ namespace Foundation::Udp {
         // destructor detaches synchronously. No callback target is cached.
         const bool finished = pipe.Finished;
         if (pipe.ListenerId && !pipe.Session && !pipe.Closing) Accept(ep, pipe);
-        if (!Owner._Foundation) return;
+        if (!Owner._Running) return;
         if (!pipe.Closing && pipe.Session && !pipe.Connected && pipe.Ready) {
             pipe.Connected = true;
             pipe.Session->OnConnected();
-            if (!Owner._Foundation) return;
+            if (!Owner._Running) return;
         }
         // Acquire Ready before consuming the first receive. A completed
         // handshake can race this pump. Leave its first message for next time.
@@ -266,7 +266,7 @@ namespace Foundation::Udp {
                     throw;
                 }
                 Message::Free(Receiving, block);
-                if (!Owner._Foundation) return;
+                if (!Owner._Running) return;
                 if (!n) Owner.Wake();
                 if (FoundationUtils::SafeSystem::Time::GetMicroSecond() >= deadline) break;
             }
@@ -297,7 +297,7 @@ namespace Foundation::Udp {
                 auto* current = ep->Pipes;
                 const bool end = current == last;
                 DispatchPipe(*ep, *current, deadline);
-                if (!Owner._Foundation) return;
+                if (!Owner._Running) return;
                 if (ep->Pipes == current) ep->Append(ep->Pop());
                 if (end || FoundationUtils::SafeSystem::Time::GetMicroSecond() >= deadline) break;
             }
@@ -307,7 +307,7 @@ namespace Foundation::Udp {
                 auto* server = ep->Accepter.Server;
                 ep->Accepter.Release();
                 server->OnRelease();
-                if (!Owner._Foundation) return;
+                if (!Owner._Running) return;
             }
             Head = ep->Next;
             if (!Head) Tail = nullptr;
@@ -322,7 +322,7 @@ namespace Foundation::Udp {
 
 namespace Foundation {
     Udp::State* Net::GetUdp() {
-        if (!OnOwner() || !_Foundation) return nullptr;
+        if (!OnOwner() || !_Running) return nullptr;
         auto* state = _Udp.load();
         if (!state) {
             try { state = new Udp::State(*this); }

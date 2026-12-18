@@ -24,6 +24,7 @@ namespace Foundation {
 
     private:
         friend class Foundation;
+        friend class StandaloneNet;
         friend class Tcper;
         friend class Accepter;
         friend struct Udp::State;
@@ -42,12 +43,12 @@ namespace Foundation {
         int PumpUdp(bool stopping);
         bool UdpStopped() const;
         Udp::EndpointIo* FindUdpIo(Id key);
-        void UdpReceived(Id key, const sockaddr_in& address, const void* data, int size);
+        void UdpReceived(Id key, const sockaddr_in& address, const void* data, int size, in_addr local);
         void UdpIoFailed(Id key);
         void UdpIoClosed(Id key);
         bool OpenUdpIo(Id key, Udp::EndpointIo& io);
         void CloseUdpIo(Id key, Udp::EndpointIo& io);
-        bool SendUdpIo(Id key, Udp::EndpointIo& io, const sockaddr_in& address, const void* data, int size);
+        bool SendUdpIo(Id key, Udp::EndpointIo& io, const sockaddr_in& address, const void* data, int size, in_addr local);
 #if defined(_WIN32)
         void CompleteUdpIo(Id key, OVERLAPPED* op, DWORD error, DWORD bytes);
 #else
@@ -56,6 +57,9 @@ namespace Foundation {
 
         // Update thread: all user pointers, bindings and callback dispatch.
         bool OnOwner() const;
+        bool StartNetwork();
+        void StopNetwork();
+        void UpdateNetwork();
         void Control(Request request);
         void PumpEvents();
         void FinishRelease();
@@ -67,6 +71,7 @@ namespace Foundation {
         std::unordered_map<Id, Tcper*> _Pipes;
         std::unordered_map<Id, Accepter*> _Servers;
         FoundationApi* _Foundation = nullptr;
+        bool _Running = false;
         std::thread::id _OwnerThread{};
         bool _Dispatching = false;
         Id _Continue = 0;

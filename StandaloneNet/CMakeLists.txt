@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.21)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(FoundationStandaloneNet LANGUAGES CXX)
+    include(CTest)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/StandaloneNet.cmake")
+if(BUILD_TESTING AND CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(StandaloneNetChecks Tests/Checks.cpp)
+    target_link_libraries(StandaloneNetChecks PRIVATE Foundation::StandaloneNet)
+    add_test(NAME StandaloneNetChecks COMMAND StandaloneNetChecks)
+    set_tests_properties(StandaloneNetChecks PROPERTIES TIMEOUT 60)
+endif()

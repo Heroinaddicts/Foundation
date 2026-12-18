@@ -40,7 +40,7 @@ namespace Foundation::Udp {
             for (int i = 7; i >= 0; --i) { out[i] = static_cast<unsigned char>(value); value >>= 8; }
         }
 
-        bool Packet(Endpoint& port, const sockaddr_in& to, Kind kind, UInt64 client, UInt64 token,
+        bool Packet(Endpoint& port, const sockaddr_in& to, in_addr local, Kind kind, UInt64 client, UInt64 token,
                     const char* data = nullptr, int size = 0) {
             Frame bytes;
             bytes[0] = 'F'; bytes[1] = 'R'; bytes[2] = 'U'; bytes[3] = 1;
@@ -48,7 +48,7 @@ namespace Foundation::Udp {
             Encode(bytes.data() + 5, client);
             Encode(bytes.data() + 13, token);
             if (size) std::memcpy(bytes.data() + Header, data, size);
-            return port.Owner.Write(port, to, bytes.data(), Header + size);
+            return port.Owner.Write(port, to, bytes.data(), Header + size, local);
         }
 
         // Check segment boundaries before the protocol mutates any state.
@@ -95,23 +95,24 @@ namespace Foundation::Udp {
         Peer* Next;
         ikcpcb* Protocol = nullptr;
         const UInt64 Client;
+        const in_addr Local;
         UInt64 Token;
         UInt64 Heard;
         UInt64 Due = 0;
         bool Ended = false;
 
-        Peer(Pipe& pipe, UInt64 client, UInt64 token)
-            : Channel(pipe), Next(pipe.Port.Peers), Client(client), Token(token), Heard(pipe.Port.Owner.Now) {}
+        Peer(Pipe& pipe, UInt64 client, UInt64 token, in_addr local = {})
+            : Channel(pipe), Next(pipe.Port.Peers), Client(client), Local(local), Token(token), Heard(pipe.Port.Owner.Now) {}
         ~Peer() { if (Protocol) ikcp_release(Protocol); }
 
         void Send(Kind kind) {
-            Packet(Channel.Port, Channel.Remote, kind, Client, Token);
+            Packet(Channel.Port, Channel.Remote, Local, kind, Client, Token);
         }
 
         static int Output(const char* data, int size, ikcpcb*, void* user) {
             auto& peer = *static_cast<Peer*>(user);
             if (size <= 0 || size > Datagram - Header) return -1;
-            return Packet(peer.Channel.Port, peer.Channel.Remote, Kind::Body,
+            return Packet(peer.Channel.Port, peer.Channel.Remote, peer.Local, Kind::Body,
                           peer.Client, peer.Token, data, size) ? 0 : -1;
         }
 
@@ -199,7 +200,7 @@ namespace Foundation::Udp {
         }
     };
 
-    void State::Receive(Endpoint& ep, const sockaddr_in& from, const void* data, int size) {
+    void State::Receive(Endpoint& ep, const sockaddr_in& from, const void* data, int size, in_addr local) {
         if (ep.Stop || ep.Failed || ep.Io.Closing) return;
         if (ep.Type == Mode::Datagram) {
             if (ep.Initial) ep.Initial->Offer(from, data, size);
@@ -213,7 +214,7 @@ namespace Foundation::Udp {
         if (!client) return;
         Now = Millis();
         for (Peer* peer = ep.Peers; peer; peer = peer->Next) {
-            if (peer->Client == client && Same(peer->Channel.Remote, from)) {
+            if (peer->Client == client && peer->Local.s_addr == local.s_addr && Same(peer->Channel.Remote, from)) {
                 peer->Input(kind, token, bytes + Header, size - Header);
                 return;
             }
@@ -227,27 +228,27 @@ namespace Foundation::Udp {
             for (auto& slot : ep.Handshakes) {
                 if (slot.ListenerId != listener || slot.Expires <= Now) {
                     if (!freeSlot) freeSlot = &slot;
-                } else if (slot.Client == client && Same(slot.Address, from)) {
-                    Packet(ep, from, Kind::Challenge, client, slot.Token);
+                } else if (slot.Client == client && slot.Local.s_addr == local.s_addr && Same(slot.Address, from)) {
+                    Packet(ep, from, local, Kind::Challenge, client, slot.Token);
                     return;
                 }
             }
             if (!freeSlot) return;
             const auto value = Nonce();
             if (!value) return;
-            *freeSlot = {from, client, value, Now + ConnectTimeout, listener};
-            Packet(ep, from, Kind::Challenge, client, value);
+            *freeSlot = {from, client, value, Now + ConnectTimeout, listener, local};
+            Packet(ep, from, local, Kind::Challenge, client, value);
             return;
         }
         if (kind != Kind::Confirm || !token || Sessions >= MaxSessions) return;
         for (auto& slot : ep.Handshakes) {
             if (slot.Client != client || slot.Token != token || slot.Expires <= Now ||
-                slot.ListenerId != listener || !Same(slot.Address, from)) continue;
+                slot.ListenerId != listener || slot.Local.s_addr != local.s_addr || !Same(slot.Address, from)) continue;
             slot = {};
             auto* pipe = new (std::nothrow) Pipe(ep, from, listener);
             if (!pipe) return;
             ++Sessions;
-            auto* peer = new (std::nothrow) Peer(*pipe, client, token);
+            auto* peer = new (std::nothrow) Peer(*pipe, client, token, local);
             if (!peer || !peer->Start() || !ep.Pending.TryPush(pipe)) {
                 delete peer;
                 delete pipe;
@@ -265,8 +266,8 @@ namespace Foundation::Udp {
         return nullptr;
     }
 
-    bool State::Write(Endpoint& ep, const sockaddr_in& to, const void* bytes, int size) {
-        return Owner.SendUdpIo(ep.Key, ep.Io, to, bytes, size);
+    bool State::Write(Endpoint& ep, const sockaddr_in& to, const void* bytes, int size, in_addr local) {
+        return Owner.SendUdpIo(ep.Key, ep.Io, to, bytes, size, local);
     }
 
     int State::Tick(bool stopping) {
@@ -277,6 +278,10 @@ namespace Foundation::Udp {
             auto& ep = *opened;
             ep.WorkerNext = Worker;
             Worker = &ep;
+#if defined(_WIN32) || defined(__linux__)
+            // Only a wildcard listener must select a source per connection.
+            ep.Io.PacketInfo = ep.Type == Mode::Server && ep.Address.sin_addr.s_addr == INADDR_ANY;
+#endif
             ep.Failed = stopping || !Owner.OpenUdpIo(ep.Key, ep.Io);
             if (ep.Type == Mode::Client && !ep.Failed) {
                 const auto id = Nonce();
@@ -308,7 +313,10 @@ namespace Foundation::Udp {
                 if (peer->Pump(deadline)) { cursor = &peer->Next; continue; }
                 Pipe& pipe = peer->Channel;
                 *cursor = peer->Next;
-                if (!peer->Ended && peer->Protocol && !stopping) peer->Send(Kind::Bye);
+                // Close the association before the shared socket, even if
+                // instance shutdown overtook a pending pipe Close. Once only,
+                // without draining user data or waiting for an acknowledgment.
+                if (!peer->Ended && peer->Protocol) peer->Send(Kind::Bye);
                 delete peer;
                 if (ep.Type == Mode::Client) ep.Stop = true;
                 else pipe.Finished = true;
@@ -343,9 +351,9 @@ namespace Foundation {
         auto* ep = state ? state->Find(key) : nullptr;
         return ep ? &ep->Io : nullptr;
     }
-    void Net::UdpReceived(Id key, const sockaddr_in& address, const void* data, int size) {
+    void Net::UdpReceived(Id key, const sockaddr_in& address, const void* data, int size, in_addr local) {
         auto* state = _Udp.load();
-        if (auto* ep = state ? state->Find(key) : nullptr) state->Receive(*ep, address, data, size);
+        if (auto* ep = state ? state->Find(key) : nullptr) state->Receive(*ep, address, data, size, local);
     }
     void Net::UdpIoFailed(Id key) {
         if (auto* ep = _Udp.load()->Find(key)) ep->Failed = true;

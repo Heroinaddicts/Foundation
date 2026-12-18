@@ -17,8 +17,20 @@ namespace Foundation {
             io.SourceSize = static_cast<int>(sizeof(io.Source));
             io.Flags = 0;
             io.Buffer = {static_cast<ULONG>(sizeof(io.Bytes)), io.Bytes};
-            if (WSARecvFrom(io.Socket, &io.Buffer, 1, nullptr, &io.Flags,
-                    reinterpret_cast<sockaddr*>(&io.Source), &io.SourceSize, &io.Read, nullptr) == SOCKET_ERROR) {
+            int result;
+            if (io.PacketInfo) {
+                io.Message = {};
+                io.Message.name = reinterpret_cast<sockaddr*>(&io.Source);
+                io.Message.namelen = sizeof(io.Source);
+                io.Message.lpBuffers = &io.Buffer;
+                io.Message.dwBufferCount = 1;
+                io.Message.Control = {sizeof(io.Control), io.Control};
+                result = io.ReceiveMessage(io.Socket, &io.Message, nullptr, &io.Read, nullptr);
+            } else {
+                result = WSARecvFrom(io.Socket, &io.Buffer, 1, nullptr, &io.Flags,
+                    reinterpret_cast<sockaddr*>(&io.Source), &io.SourceSize, &io.Read, nullptr);
+            }
+            if (result == SOCKET_ERROR) {
                 const int error = WSAGetLastError();
                 if (error != WSA_IO_PENDING) {
                     // Providers can report an earlier peer's ICMP error on
@@ -57,8 +69,20 @@ namespace Foundation {
         DWORD bytes = 0;
         WSAIoctl(io.Socket, SIO_UDP_CONNRESET, &reportReset, sizeof(reportReset),
                  nullptr, 0, &bytes, nullptr, nullptr);
+        if (io.PacketInfo) {
+            const DWORD enabled = 1;
+            GUID id = WSAID_WSARECVMSG;
+            if (setsockopt(io.Socket, IPPROTO_IP, IP_PKTINFO, reinterpret_cast<const char*>(&enabled), sizeof(enabled))
+                || WSAIoctl(io.Socket, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, sizeof(id),
+                    &io.ReceiveMessage, sizeof(io.ReceiveMessage), &bytes, nullptr, nullptr) || !io.ReceiveMessage)
+                return false;
+        }
         return Associate(io.Socket, key) && PostDatagramRead(_Port, key, io);
 #else
+#if defined(__linux__)
+        const int enabled = 1;
+        if (io.PacketInfo && setsockopt(io.Socket, IPPROTO_IP, IP_PKTINFO, &enabled, sizeof(enabled))) return false;
+#endif
         const int flags = fcntl(io.Socket, F_GETFL);
         return flags != -1 && fcntl(io.Socket, F_SETFL, flags | O_NONBLOCK) != -1
             && fcntl(io.Socket, F_SETFD, FD_CLOEXEC) != -1
@@ -77,12 +101,53 @@ namespace Foundation {
         UdpIoClosed(key);
     }
 
-    bool Net::SendUdpIo(Id, Udp::EndpointIo& io, const sockaddr_in& address, const void* data, int size) {
+    bool Net::SendUdpIo(Id, Udp::EndpointIo& io, const sockaddr_in& address, const void* data, int size, in_addr local) {
         if (io.Closing || io.Socket == Tcp::InvalidSocket || size < 0
             || size > Udp::EndpointIo::MaxDatagram || (!data && size)) return false;
         // Nonblocking sendto takes the complete datagram or fails. The caller
         // can immediately recycle its bytes even when the kernel is full.
         const char* bytes = size ? static_cast<const char*>(data) : "";
+        if (io.PacketInfo) {
+            if (local.s_addr == INADDR_ANY) return false;
+            auto target = address;
+#if defined(_WIN32)
+            WSABUF buffer{static_cast<ULONG>(size), const_cast<char*>(bytes)};
+            alignas(WSACMSGHDR) char control[WSA_CMSG_SPACE(sizeof(IN_PKTINFO))]{};
+            WSAMSG message{};
+            message.name = reinterpret_cast<sockaddr*>(&target);
+            message.namelen = sizeof(target);
+            message.lpBuffers = &buffer;
+            message.dwBufferCount = 1;
+            message.Control = {sizeof(control), control};
+            auto* header = WSA_CMSG_FIRSTHDR(&message);
+            header->cmsg_level = IPPROTO_IP;
+            header->cmsg_type = IP_PKTINFO;
+            header->cmsg_len = WSA_CMSG_LEN(sizeof(IN_PKTINFO));
+            IN_PKTINFO info{};
+            info.ipi_addr = local;
+            std::memcpy(WSA_CMSG_DATA(header), &info, sizeof(info));
+            DWORD sent = 0;
+            return !WSASendMsg(io.Socket, &message, 0, &sent, nullptr, nullptr) && sent == static_cast<DWORD>(size);
+#elif defined(__linux__)
+            iovec buffer{const_cast<char*>(bytes), static_cast<size_t>(size)};
+            alignas(cmsghdr) char control[CMSG_SPACE(sizeof(in_pktinfo))]{};
+            msghdr message{};
+            message.msg_name = &target;
+            message.msg_namelen = sizeof(target);
+            message.msg_iov = &buffer;
+            message.msg_iovlen = 1;
+            message.msg_control = control;
+            message.msg_controllen = sizeof(control);
+            auto* header = CMSG_FIRSTHDR(&message);
+            header->cmsg_level = IPPROTO_IP;
+            header->cmsg_type = IP_PKTINFO;
+            header->cmsg_len = CMSG_LEN(sizeof(in_pktinfo));
+            in_pktinfo info{};
+            info.ipi_spec_dst = local;
+            std::memcpy(CMSG_DATA(header), &info, sizeof(info));
+            return sendmsg(io.Socket, &message, 0) == size;
+#endif
+        }
         return sendto(io.Socket, bytes, size, 0,
                       reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == size;
     }
@@ -100,8 +165,22 @@ namespace Foundation {
         // A failed receive may only describe a remote destination. Repost on
         // the shared socket, which will reject a permanently invalid handle.
         if (!error && bytes <= sizeof(io->Bytes) && io->SourceSize == static_cast<int>(sizeof(io->Source))
-            && io->Source.sin_family == AF_INET)
-            UdpReceived(key, io->Source, io->Bytes, static_cast<int>(bytes));
+            && io->Source.sin_family == AF_INET) {
+            in_addr local{};
+            if (io->PacketInfo && io->Message.namelen == sizeof(io->Source)
+                && !(io->Message.dwFlags & (MSG_TRUNC | MSG_CTRUNC))) {
+                for (auto* c = WSA_CMSG_FIRSTHDR(&io->Message); c; c = WSA_CMSG_NXTHDR(&io->Message, c)) {
+                    if (c->cmsg_level != IPPROTO_IP || c->cmsg_type != IP_PKTINFO
+                        || c->cmsg_len < WSA_CMSG_LEN(sizeof(IN_PKTINFO))) continue;
+                    IN_PKTINFO info{};
+                    std::memcpy(&info, WSA_CMSG_DATA(c), sizeof(info));
+                    local = info.ipi_addr;
+                    break;
+                }
+            }
+            if (!io->PacketInfo || local.s_addr != INADDR_ANY)
+                UdpReceived(key, io->Source, io->Bytes, static_cast<int>(bytes), local);
+        }
         if (!io->Closing && !IsStopRequested() && !PostDatagramRead(_Port, key, *io)) UdpIoFailed(key);
     }
 #else
@@ -114,8 +193,38 @@ namespace Foundation {
         for (int i = 0; i < 16 && !io->Closing && !IsStopRequested(); ++i) {
             sockaddr_in source{};
             socklen_t length = sizeof(source);
-            const auto size = recvfrom(io->Socket, bytes, sizeof(bytes), 0,
-                                       reinterpret_cast<sockaddr*>(&source), &length);
+            in_addr local{};
+            ssize_t size;
+#if defined(__linux__)
+            if (io->PacketInfo) {
+                iovec buffer{bytes, sizeof(bytes)};
+                alignas(cmsghdr) char control[CMSG_SPACE(sizeof(in_pktinfo))]{};
+                msghdr message{};
+                message.msg_name = &source;
+                message.msg_namelen = sizeof(source);
+                message.msg_iov = &buffer;
+                message.msg_iovlen = 1;
+                message.msg_control = control;
+                message.msg_controllen = sizeof(control);
+                size = recvmsg(io->Socket, &message, 0);
+                if (size >= 0) {
+                    length = message.msg_namelen;
+                    if (message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) continue;
+                    for (auto* c = CMSG_FIRSTHDR(&message); c; c = CMSG_NXTHDR(&message, c)) {
+                        if (c->cmsg_level != IPPROTO_IP || c->cmsg_type != IP_PKTINFO
+                            || c->cmsg_len < CMSG_LEN(sizeof(in_pktinfo))) continue;
+                        in_pktinfo info{};
+                        std::memcpy(&info, CMSG_DATA(c), sizeof(info));
+                        local = info.ipi_addr;
+                        break;
+                    }
+                    if (local.s_addr == INADDR_ANY) continue;
+                }
+            } else
+#endif
+            {
+                size = recvfrom(io->Socket, bytes, sizeof(bytes), 0, reinterpret_cast<sockaddr*>(&source), &length);
+            }
             if (size < 0) {
                 if (errno == EINTR) continue;
                 // EPOLLERR and EV_EOF can describe a single destination.
@@ -125,7 +234,7 @@ namespace Foundation {
                 return;
             }
             if (length == sizeof(source) && source.sin_family == AF_INET)
-                UdpReceived(key, source, bytes, static_cast<int>(size));
+                UdpReceived(key, source, bytes, static_cast<int>(size), local);
         }
     }
 #endif

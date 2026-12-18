@@ -77,6 +77,7 @@ namespace Foundation::Udp {
         sockaddr_in Address{};
         UInt64 Client = 0, Token = 0, Expires = 0;
         Id ListenerId = 0;
+        in_addr Local{};
     };
 
     struct Endpoint {
@@ -137,8 +138,8 @@ namespace Foundation::Udp {
         // Worker only
         Endpoint* Find(Id key) const;
         int Tick(bool stopping);
-        bool Write(Endpoint& ep, const sockaddr_in& address, const void* bytes, int size);
-        void Receive(Endpoint& ep, const sockaddr_in& address, const void* bytes, int size);
+        bool Write(Endpoint& ep, const sockaddr_in& address, const void* bytes, int size, in_addr local = {});
+        void Receive(Endpoint& ep, const sockaddr_in& address, const void* bytes, int size, in_addr local);
         UInt64 Nonce();
     };
 }

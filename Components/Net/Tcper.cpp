@@ -43,7 +43,7 @@ namespace Foundation {
     }
 
     void Tcper::Send(const void* data, int size, bool immediately) {
-        if (!_Owner.OnOwner() || _Closing || !_Connected || size < 0 || (!data && size)) return;
+        if (!_Owner.OnOwner() || !_Owner._Running || _Closing || !_Connected || size < 0 || (!data && size)) return;
         if (size > MaxBuffered || (_Batch && _Batch->Bytes.GetDataSize() > MaxBuffered - size)) {
             Close();
             return;

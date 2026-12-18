@@ -23,7 +23,7 @@ namespace Foundation {
     }
 
     Net::~Net() {
-        if (_Foundation) Release(_Foundation);
+        if (_Running) StopNetwork();
     }
 
     bool Net::OnOwner() const {
@@ -31,7 +31,13 @@ namespace Foundation {
     }
 
     bool Net::Initialize(FoundationApi* foundation) {
-        if (!foundation || _Foundation) return false;
+        if (!foundation || !StartNetwork()) return false;
+        _Foundation = foundation;
+        return true;
+    }
+
+    bool Net::StartNetwork() {
+        if (_Running || _Dispatching) return false;
         if (!StartIo()) return false;
         _OwnerThread = std::this_thread::get_id();
         if (!Start(1)) {
@@ -39,7 +45,7 @@ namespace Foundation {
             _OwnerThread = {};
             return false;
         }
-        _Foundation = foundation;
+        _Running = true;
         return true;
     }
 
@@ -50,6 +56,11 @@ namespace Foundation {
     void Net::Release(FoundationApi* foundation) {
         if (!foundation || foundation != _Foundation) return;
         _Foundation = nullptr;
+        StopNetwork();
+    }
+
+    void Net::StopNetwork() {
+        _Running = false;
         RequestStop();
         Wake();
         // A callback may release the component with its own message on
@@ -107,7 +118,7 @@ namespace Foundation {
     }
 
     bool Net::LaunchTcpSession(ITcpSession* session, const std::string& host, UInt16 port, int size) {
-        if (!OnOwner() || !_Foundation || !session || session->_Pipe) return false;
+        if (!OnOwner() || !_Running || !session || session->_Pipe) return false;
         sockaddr_in remote{};
         remote.sin_family = AF_INET;
         remote.sin_port = htons(port);
@@ -142,7 +153,7 @@ namespace Foundation {
     }
 
     bool Net::LaunchTcpServer(ITcpServer* server, const std::string& ip, UInt16 port, int size) {
-        if (!OnOwner() || !_Foundation || !server || server->_Accepter) return false;
+        if (!OnOwner() || !_Running || !server || server->_Accepter) return false;
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_port = htons(port);
@@ -203,7 +214,7 @@ namespace Foundation {
                 pipe->Close();
                 throw;
             }
-            if (!_Foundation) return;
+            if (!_Running) return;
             if (!session || session->_Pipe) {
                 pipe->Close();
                 return;
@@ -245,7 +256,7 @@ namespace Foundation {
     }
 
     void Net::Consume(Tcper& pipe) {
-        while (_Foundation && !pipe._Closing && pipe._Recv.GetDataSize()) {
+        while (_Running && !pipe._Closing && pipe._Recv.GetDataSize()) {
             const int available = pipe._Recv.GetDataSize();
             int consumed = 0;
             if (!ITcpSession::DispatchReceive(pipe._Dispatch, pipe._Recv.GetData(), available, consumed)
@@ -281,19 +292,23 @@ namespace Foundation {
     }
 
     void Net::EarlyUpdate(FoundationApi* foundation) {
+        if (Launch(foundation)) UpdateNetwork();
+    }
+
+    void Net::UpdateNetwork() {
         // A nested Update from a callback must not dispatch a terminal and
         // destroy the pipe still being consumed by the outer Update.
-        if (!Launch(foundation) || _Dispatching) return;
+        if (!_Running || !OnOwner() || _Dispatching) return;
         _Dispatching = true;
         try {
             PumpEvents();
         } catch (...) {
             _Dispatching = false;
-            if (!_Foundation) FinishRelease();
+            if (!_Running) FinishRelease();
             throw;
         }
         _Dispatching = false;
-        if (!_Foundation) FinishRelease();
+        if (!_Running) FinishRelease();
     }
 
     void Net::PumpEvents() {
@@ -307,7 +322,7 @@ namespace Foundation {
             if (found != _Pipes.end()) Consume(*found->second);
         }
         Event event{};
-        while (_Foundation && !_Continue && FoundationUtils::SafeSystem::Time::GetMicroSecond() < _Deadline
+        while (_Running && !_Continue && FoundationUtils::SafeSystem::Time::GetMicroSecond() < _Deadline
                && _Events.Pull(event)) Dispatch(event);
     }
 
