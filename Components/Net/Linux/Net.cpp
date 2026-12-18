@@ -41,9 +41,9 @@ namespace Foundation::Tcp {
         return epoll_ctl(_Port, op, fd, &event) == 0;
     }
 
-    int Poller::Wait(Notification* events, bool block) {
+    int Poller::Wait(Notification* events, int timeoutMs) {
         epoll_event ready[Batch];
-        const int count = epoll_wait(_Port, ready, Batch, block ? 1000 : 0);
+        const int count = epoll_wait(_Port, ready, Batch, timeoutMs);
         if (count < 0) return errno == EINTR ? 0 : -1;
         int used = 0;
         for (int i = 0; i < count; ++i) {

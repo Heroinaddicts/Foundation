@@ -52,7 +52,14 @@ namespace Foundation {
         _Foundation = nullptr;
         RequestStop();
         Wake();
+        // A callback may release the component with its own message on
+        // the stack. Stop dispatch immediately, reclaim after it unwinds.
+        if (!_Dispatching) FinishRelease();
+    }
+
+    void Net::FinishRelease() {
         Wait(); // Worker stops independently of EarlyUpdate.
+        ReleaseUdp();
         for (const auto& entry : _Pipes) delete entry.second;
         _Pipes.clear();
         for (const auto& entry : _Servers) {
@@ -196,6 +203,7 @@ namespace Foundation {
                 pipe->Close();
                 throw;
             }
+            if (!_Foundation) return;
             if (!session || session->_Pipe) {
                 pipe->Close();
                 return;
@@ -237,7 +245,7 @@ namespace Foundation {
     }
 
     void Net::Consume(Tcper& pipe) {
-        while (!pipe._Closing && pipe._Recv.GetDataSize()) {
+        while (_Foundation && !pipe._Closing && pipe._Recv.GetDataSize()) {
             const int available = pipe._Recv.GetDataSize();
             int consumed = 0;
             if (!ITcpSession::DispatchReceive(pipe._Dispatch, pipe._Recv.GetData(), available, consumed)
@@ -281,13 +289,17 @@ namespace Foundation {
             PumpEvents();
         } catch (...) {
             _Dispatching = false;
+            if (!_Foundation) FinishRelease();
             throw;
         }
         _Dispatching = false;
+        if (!_Foundation) FinishRelease();
     }
 
     void Net::PumpEvents() {
-        _Deadline = FoundationUtils::SafeSystem::Time::GetMicroSecond() + 2000;
+        const auto start = FoundationUtils::SafeSystem::Time::GetMicroSecond();
+        _Deadline = start + 2000;
+        if (_Udp.load(std::memory_order_acquire)) DispatchUdp(start + 1000);
         // Keep a partial read ahead of EOF without producing events on this thread.
         if (_Continue) {
             const auto found = _Pipes.find(_Continue);
@@ -295,7 +307,7 @@ namespace Foundation {
             if (found != _Pipes.end()) Consume(*found->second);
         }
         Event event{};
-        while (!_Continue && FoundationUtils::SafeSystem::Time::GetMicroSecond() < _Deadline
+        while (_Foundation && !_Continue && FoundationUtils::SafeSystem::Time::GetMicroSecond() < _Deadline
                && _Events.Pull(event)) Dispatch(event);
     }
 

@@ -1,6 +1,9 @@
 set(NET_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/Net.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Tcper.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/Udp.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/UdpWorker.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/UdpIo.cpp"
 )
 if(WIN32)
     list(APPEND NET_RUNTIME_SOURCES

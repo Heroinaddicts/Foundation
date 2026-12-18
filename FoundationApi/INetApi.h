@@ -368,6 +368,121 @@ namespace Foundation {
 
     };
 
+    // UDP endpoints and bindings live on the Foundation update thread. A Pipe
+    // is a borrowed proxy. Neither it nor a callback buffer may be retained.
+    namespace Udp { struct State; struct Pipe; struct Listener; }
+    class IUdper;
+    class IReliableUdper;
+    class IReliableUdpServer;
+    class IUdpPipe : public IPipe {
+    public:
+        virtual bool Send(const std::string& ip, UInt16 port, const void* data, int size) = 0;
+        virtual UInt16 LocalPort() const = 0;
+        virtual void DetachUdper(IUdper* udper) = 0;
+    };
+
+    class IReliableUdpPipe : public IPipe {
+    public:
+        virtual bool Send(const void* data, int size) = 0;
+        virtual UInt16 LocalPort() const = 0;
+        virtual std::string RemoteIp() const = 0;
+        virtual int RemotePort() const = 0;
+        virtual bool IsActiveConnect() const = 0;
+        virtual bool IsConnected() const = 0;
+        virtual void DetachUdper(IReliableUdper* udper) = 0;
+    };
+
+    class IUdpSocket : public ISocket {
+        IUdpPipe* _PipeValue = nullptr;
+        friend struct Udp::Pipe;
+        void SetPipe(IUdpPipe* pipe) { _PipeValue = pipe; }
+    public:
+        IUdpSocket() : _Pipe(_PipeValue) {}
+        IUdpSocket(const IUdpSocket&) = delete;
+        IUdpSocket& operator=(const IUdpSocket&) = delete;
+        IUdpPipe* const& _Pipe;
+    };
+
+    class IUdper : public IUdpSocket {
+        friend struct Udp::State;
+    public:
+        ~IUdper() override { if (_Pipe) _Pipe->DetachUdper(this); }
+
+        // One IPv4 datagram (0..65507 bytes). Send copies the full payload
+        // before returning true. A full queue rejects the whole message.
+        virtual void OnReceive(const std::string& ip, UInt16 port, const void* data, int size) = 0;
+        bool Send(const std::string& ip, UInt16 port, const void* data, int size) const {
+            return _Pipe && _Pipe->Send(ip, port, data, size);
+        }
+        void Close() const { if (_Pipe) _Pipe->Close(); }
+        // While paused, new datagrams can be dropped. Existing queued
+        // callbacks wait for Resume unless the endpoint closes.
+        void Pause() { if (_Pipe) _Pipe->Pause(); }
+        void Resume() { if (_Pipe) _Pipe->Resume(); }
+        UInt16 LocalPort() const { return _Pipe ? _Pipe->LocalPort() : 0; }
+    protected:
+        virtual void OnClosed() {}
+    };
+
+    class IReliableUdpSocket : public ISocket {
+        IReliableUdpPipe* _PipeValue = nullptr;
+        friend struct Udp::Pipe;
+        void SetPipe(IReliableUdpPipe* pipe) { _PipeValue = pipe; }
+    public:
+        IReliableUdpSocket() : _Pipe(_PipeValue) {}
+        IReliableUdpSocket(const IReliableUdpSocket&) = delete;
+        IReliableUdpSocket& operator=(const IReliableUdpSocket&) = delete;
+        IReliableUdpPipe* const& _Pipe;
+    };
+
+    class IReliableUdper : public IReliableUdpSocket {
+        friend struct Udp::State;
+    public:
+        ~IReliableUdper() override { if (_Pipe) _Pipe->DetachUdper(this); }
+
+        // One ordered message (1..65536 bytes). Send copies the full payload
+        // before returning true. A full queue rejects the whole message.
+        virtual void OnReceive(const void* data, int size) = 0;
+        bool Send(const void* data, int size) const {
+            return _Pipe && _Pipe->Send(data, size);
+        }
+        void Close() const { if (_Pipe) _Pipe->Close(); }
+        // Pause application delivery only. The network thread continues
+        // acknowledgments and heartbeats, with bounded receive credit.
+        void Pause() { if (_Pipe) _Pipe->Pause(); }
+        void Resume() { if (_Pipe) _Pipe->Resume(); }
+        UInt16 LocalPort() const { return _Pipe ? _Pipe->LocalPort() : 0; }
+        std::string RemoteIp() const { return _Pipe ? _Pipe->RemoteIp() : ""; }
+        int RemotePort() const { return _Pipe ? _Pipe->RemotePort() : -1; }
+        bool IsActiveConnect() const { return _Pipe && _Pipe->IsActiveConnect(); }
+        bool IsConnected() const { return _Pipe && _Pipe->IsConnected(); }
+    protected:
+        virtual void OnConnected() {}
+        virtual void OnConnectFailed() {}
+        virtual void OnDisconnected() {}
+    };
+
+    class IReliableUdpServer {
+        IAccepter* _Value = nullptr;
+        UInt16 _Port = 0;
+        friend struct Udp::Listener;
+    public:
+        IReliableUdpServer() : _Accepter(_Value) {}
+        IReliableUdpServer(const IReliableUdpServer&) = delete;
+        IReliableUdpServer& operator=(const IReliableUdpServer&) = delete;
+        virtual ~IReliableUdpServer() { if (_Accepter) _Accepter->Release(); }
+        IAccepter* const& _Accepter;
+        UInt16 LocalPort() const { return _Port; }
+        // Return a live, unbound target owned by the caller, or nullptr to
+        // reject. Previously accepted targets outlive this listener.
+        virtual IReliableUdper* OnMallocReliableUdper(const std::string& remoteIp, UInt16 remotePort) = 0;
+        virtual void OnError(IReliableUdper* udper) = 0;
+        // Unexpected listener termination only. Explicit Release is silent.
+        virtual void OnRelease() = 0;
+        // Detaches the listener only. Bound sessions keep their own pipe.
+        virtual void Release() { if (_Accepter) _Accepter->Release(); }
+    };
+
     class INetApi {
     public:
         virtual ~INetApi() {}
@@ -383,6 +498,16 @@ namespace Foundation {
         // bytes without waiting for delivery or for the peer to close.
         virtual bool LaunchTcpSession(ITcpSession* session, const std::string& host, const UInt16 port, const int size) = 0;
         virtual bool LaunchTcpServer(ITcpServer* server, const std::string& listenIp, const UInt16 listenPort, const int size) = 0;
+
+        // UDP: the same update-thread ownership rules apply. IPv4 bind
+        // addresses are numeric, port zero selects a free local port.
+        // Launch failure is synchronous. After successful active launch,
+        // wait for OnConnected before Send. Close can discard queued data.
+        // Release the listener and launch another on the same address and
+        // port to accept new connections while established ones continue.
+        virtual bool LaunchUdper(IUdper* udper, const std::string& localIp = "0.0.0.0", UInt16 localPort = 0) = 0;
+        virtual bool LaunchReliableUdper(IReliableUdper* udper, const std::string& host, UInt16 port) = 0;
+        virtual bool LaunchReliableUdpServer(IReliableUdpServer* server, const std::string& listenIp, UInt16 listenPort) = 0;
     };
 }
 

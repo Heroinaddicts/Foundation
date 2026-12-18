@@ -47,9 +47,9 @@ namespace Foundation::Tcp {
         return true;
     }
 
-    int Poller::Wait(Notification* events, bool block) {
+    int Poller::Wait(Notification* events, int timeoutMs) {
         struct kevent ready[Batch];
-        const timespec timeout{block ? 1 : 0, 0};
+        const timespec timeout{timeoutMs / 1000, (timeoutMs % 1000) * 1000000L};
         const int count = kevent(_Port, nullptr, 0, ready, Batch, &timeout);
         if (count < 0) return errno == EINTR ? 0 : -1;
         int used = 0;

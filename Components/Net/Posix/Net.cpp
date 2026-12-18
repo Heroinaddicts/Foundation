@@ -212,7 +212,10 @@ namespace Foundation {
 
     void Net::Process(const Notification& event) {
         const auto found = _Transports.find(event.Key);
-        if (found == _Transports.end()) return;
+        if (found == _Transports.end()) {
+            ProcessUdpIo(event.Key, event.Flags);
+            return;
+        }
         auto& t = *found->second;
         if (t.Mode == Operation::Accept) {
             if (event.Flags & Hangup) CloseTransport(t);
@@ -250,7 +253,9 @@ namespace Foundation {
             }
             if (IsStopRequested()) break;
             if (_DeferredReads && _ReadCredits.load()) ResumeReads();
-            const int count = _Poller.Wait(events, batch < 256);
+            const int timeoutMs = PumpUdp(false);
+            if (IsStopRequested()) break;
+            const int count = _Poller.Wait(events, batch < 256 ? timeoutMs : 0);
             if (count < 0) {
                 // A failed backend must not leave sessions waiting forever.
                 while (!_Transports.empty()) {
@@ -258,6 +263,7 @@ namespace Foundation {
                     CloseTransport(t);
                     Reap(t);
                 }
+                PumpUdp(true);
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             for (int i = 0; i < count && !IsStopRequested(); ++i) Process(events[i]);
@@ -268,5 +274,9 @@ namespace Foundation {
             CloseTransport(t);
             Reap(t);
         }
+        // POSIX has no outstanding kernel references after close.
+        do {
+            PumpUdp(true);
+        } while (!UdpStopped());
     }
 }

@@ -89,7 +89,7 @@ namespace Foundation {
             bool Wake() const;
             bool Watch(int fd, Id key, unsigned before, unsigned after);
             static constexpr int Batch = 128;
-            int Wait(Notification* events, bool block);
+            int Wait(Notification* events, int timeoutMs);
         private:
             int _Port = -1;
 #if defined(__linux__)

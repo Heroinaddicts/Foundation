@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Header.h"
+#include "UdpIo.h"
 
 #include <unordered_map>
 
@@ -17,21 +18,47 @@ namespace Foundation {
 
         bool LaunchTcpSession(ITcpSession* session, const std::string& host, UInt16 port, int size) override;
         bool LaunchTcpServer(ITcpServer* server, const std::string& ip, UInt16 port, int size) override;
+        bool LaunchUdper(IUdper* udper, const std::string& ip = "0.0.0.0", UInt16 port = 0) override;
+        bool LaunchReliableUdper(IReliableUdper* udper, const std::string& host, UInt16 port) override;
+        bool LaunchReliableUdpServer(IReliableUdpServer* server, const std::string& ip, UInt16 port) override;
 
     private:
         friend class Foundation;
         friend class Tcper;
         friend class Accepter;
+        friend struct Udp::State;
+        friend struct Udp::Pipe;
+        friend struct Udp::Listener;
         Net() = default;
         using Id = Tcp::Id;
         using Request = Tcp::Request;
         using Event = Tcp::Event;
         using Transport = Tcp::Transport;
 
+        std::atomic<Udp::State*> _Udp{nullptr};
+        Udp::State* GetUdp();
+        void DispatchUdp(UInt64 deadline);
+        void ReleaseUdp();
+        int PumpUdp(bool stopping);
+        bool UdpStopped() const;
+        Udp::EndpointIo* FindUdpIo(Id key);
+        void UdpReceived(Id key, const sockaddr_in& address, const void* data, int size);
+        void UdpIoFailed(Id key);
+        void UdpIoClosed(Id key);
+        bool OpenUdpIo(Id key, Udp::EndpointIo& io);
+        void CloseUdpIo(Id key, Udp::EndpointIo& io);
+        bool SendUdpIo(Id key, Udp::EndpointIo& io, const sockaddr_in& address, const void* data, int size);
+#if defined(_WIN32)
+        void CompleteUdpIo(Id key, OVERLAPPED* op, DWORD error, DWORD bytes);
+#else
+        void ProcessUdpIo(Id key, unsigned flags);
+#endif
+
         // Update thread: all user pointers, bindings and callback dispatch.
         bool OnOwner() const;
         void Control(Request request);
         void PumpEvents();
+        void FinishRelease();
         void Dispatch(const Event& event);
         void Ready(const Event& event);
         void Terminal(Id key);

@@ -94,30 +94,43 @@ namespace Foundation {
                     Reap(t);
                 }
             }
-            if (stopping && _Transports.empty()) return;
-
             if (_DeferredReads && _ReadCredits.load()) ResumeReads();
-            DWORD bytes = 0;
-            ULONG_PTR key = 0;
-            OVERLAPPED* overlapped = nullptr;
-            const BOOL ok = GetQueuedCompletionStatus(_Port, &bytes, &key, &overlapped, 1000);
-            const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
-            if (overlapped) {
-                // Even failed and cancelled requests own a completion.
-                auto& t = *_Transports.at(key);
-                Complete(t, reinterpret_cast<Io*>(overlapped)->Type, error, bytes);
-                Reap(t);
-            } else if (!stopping) {
-                // Clear before pulling. A concurrent producer either precedes
-                // this exchange or posts a fresh wake. Bound work per packet.
-                _WakePending.exchange(false);
-                Request request{};
-                unsigned batch = 0;
-                while (batch < 256 && _Requests.Pull(request)) {
-                    Handle(request);
-                    ++batch;
+            const auto timeoutMs = static_cast<DWORD>(PumpUdp(stopping));
+            if (stopping && _Transports.empty() && UdpStopped()) return;
+
+            // Only the first dequeue waits. Revisit UDP timers even if the
+            // port has an uninterrupted stream of completions.
+            for (unsigned i = 0; i < 32 && (stopping || !IsStopRequested()); ++i) {
+                DWORD bytes = 0;
+                ULONG_PTR key = 0;
+                OVERLAPPED* overlapped = nullptr;
+                const BOOL ok = GetQueuedCompletionStatus(_Port, &bytes, &key, &overlapped, i ? 0 : timeoutMs);
+                const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+                if (overlapped) {
+                    // Failed and cancelled operations also own completions.
+                    const auto found = _Transports.find(key);
+                    if (found == _Transports.end()) {
+                        CompleteUdpIo(key, overlapped, error, bytes);
+                    } else {
+                        auto& t = *found->second;
+                        Complete(t, reinterpret_cast<Io*>(overlapped)->Type, error, bytes);
+                        Reap(t);
+                    }
+                    continue;
                 }
-                if (batch == 256) Wake();
+                if (!stopping && (ok || !i)) {
+                    // Clear before draining either queue. A concurrent
+                    // producer is visible now or posts a fresh wake.
+                    _WakePending.exchange(false);
+                    Request request{};
+                    unsigned batch = 0;
+                    while (batch < 256 && _Requests.Pull(request)) {
+                        Handle(request);
+                        ++batch;
+                    }
+                    if (batch == 256) Wake();
+                }
+                break; // A wake covers both TCP and the next PumpUdp.
             }
         }
     }
