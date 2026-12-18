@@ -5,10 +5,12 @@
 #include "SafeString-Posix.hpp"
 #endif
 
+// Direct single-file builds still supply these implementations here.
+#ifndef FOUNDATION_UTILS_SEPARATE_THREAD_RUNTIME
 #define FOUNDATION_UTILS_SAFE_SYSTEM_BUILD
-#include "SafeSystem.hpp"
-
 #define FOUNDATION_UTILS_SAFE_THREAD_BUILD
+#endif
+#include "SafeSystem.hpp"
 #include "SafeThread.hpp"
 
 #define FOUNDATION_UTILS_SAFE_TOOLS_BUILD

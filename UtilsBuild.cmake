@@ -39,7 +39,11 @@ if(NOT TARGET FoundationUtils)
     add_library(FoundationUtils STATIC
         ${FOUNDATION_UTILS_FILES}
         "${FOUNDATION_UTILS_SOURCE_DIR}/FoundationUtils.cpp"
+        "${FOUNDATION_UTILS_SOURCE_DIR}/ThreadRuntime.cpp"
     )
+    target_compile_definitions(FoundationUtils PRIVATE FOUNDATION_UTILS_SEPARATE_THREAD_RUNTIME)
+    set_source_files_properties("${FOUNDATION_UTILS_SOURCE_DIR}/ThreadRuntime.cpp"
+        PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
     add_library(Foundation::Utils ALIAS FoundationUtils)
     FoundationGetBinDirectory(foundation_utils_bin)
     set_target_properties(FoundationUtils PROPERTIES
