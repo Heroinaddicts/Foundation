@@ -104,6 +104,40 @@ void CheckSerialAffinity(Foundation::TaskManager& tasks, TestFoundation& foundat
     tasks.UnregisterTaskOwner(groupOwner);
 }
 
+void CheckGroupOwner(Foundation::TaskManager& tasks, TestFoundation& foundation) {
+    const auto thread = std::this_thread::get_id();
+    for (int round = 0; round < 10; ++round) {
+        for (const bool revoke : {false, true}) {
+            const auto owner = tasks.RegisterTaskOwner();
+            auto* group = tasks.CreateTaskGroup();
+            Check(owner != Foundation::InvalidTaskOwnerId && group, "Group setup failed");
+            int items = 0, notifications = 0;
+            bool invalid = false;
+            for (int index = 0; index < 2; ++index) {
+                Check(group->AddTask([](Int64& code, Foundation::ITaskContext&) { code = 0; return true; },
+                    [&](const Foundation::TaskCompletion&, bool ok, const Foundation::ITaskContext&) {
+                        invalid |= !ok || std::this_thread::get_id() != thread;
+                        if (++items == 2 && revoke) tasks.UnregisterTaskOwner(owner);
+                    }), "Group entry rejected");
+            }
+            Check(group->SetTasksAllCompletedCallback([&](bool ok, int succeeded, int failed) {
+                ++notifications;
+                invalid |= !ok || items != 2 || succeeded != 2 || failed != 0 || std::this_thread::get_id() != thread;
+                tasks.UnregisterTaskOwner(owner); // Must be dispatched outside the manager lock.
+            }), "Group callback rejected");
+            Check(group->Start({owner}).Accepted(), "Group start failed");
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (items < 2 && std::chrono::steady_clock::now() < deadline) {
+                tasks.Update(&foundation);
+                std::this_thread::yield();
+            }
+            tasks.Update(&foundation);
+            Check(items == 2 && !invalid, "Group items or callback order incorrect");
+            Check(notifications == (revoke ? 0 : 1), "Group callback ignored owner lifetime");
+        }
+    }
+}
+
 void CheckShutdown(Foundation::TaskManager& tasks, TestFoundation& foundation) {
     for (int round = 0; round < 64; ++round) {
         Check(tasks.Initialize(&foundation) && tasks.Launch(&foundation), "Worker restart failed");
@@ -182,6 +216,7 @@ int RunChecks() {
         }
         Check(groupCompleted == 2, "Group completion did not drain after restoring budget");
         tasks.UnregisterTaskOwner(options._OwnerId);
+        CheckGroupOwner(tasks, foundation);
         CheckSerialAffinity(tasks, foundation, serialTrace);
         tasks.Release(&foundation);
         CheckShutdown(tasks, foundation);
