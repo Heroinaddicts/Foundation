@@ -597,11 +597,15 @@ namespace Foundation {
         if (!group) {
             return;
         }
+        bool notify = false;
         {
             std::lock_guard<std::mutex> lock(_Mutex);
             _TaskGroups.erase(group);
+            // The last item callback can unregister its owner. Claim the
+            // separate group notification only now, then run it outside the lock.
+            notify = invokeCallback && IsOwnerActiveLocked(group->_OwnerId);
         }
-        if (invokeCallback && callback) {
+        if (notify && callback) {
             try {
                 callback(failedCount == 0, succeedCount, failedCount);
             }
