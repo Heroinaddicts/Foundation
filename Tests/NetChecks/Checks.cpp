@@ -1,4 +1,7 @@
 #include "Net.h"
+#if defined(__APPLE__)
+#include "MacConnectFault.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -389,14 +392,48 @@ void VerifyCancelAndDelete(Net& net) {
         Host::Empty(net);
         Check(trace.Closed == (mode == 2) && trace.Receives == (mode == 1), "destruction during callback");
     }
+}
+
+void VerifyConnectFailure(Net& net) {
     UInt16 port;
     Socket unlistened = Bind(port);
     Trace trace;
     Session client(trace);
+#if defined(__APPLE__)
+    Foundation::refusedPort = port;
+#endif
     Check(net.LaunchTcpSession(&client, "127.0.0.1", port, 128), "submit refused connection");
+    Host::Deliver(net, Host::Take(net, EventKind::Closed));
+    Check(trace.Failed == 1 && !trace.Connected && !trace.Closed && !client._Pipe,
+          "connect failure one terminal");
     Host::Empty(net);
+#if defined(__APPLE__)
+    Check(!Foundation::refusedPort.load(), "worker missed injected refusal");
+    // macOS can silently drop a SYN to a bound but non-listening port.
+    // The client deadline is separate from the terminal and credit checks.
+    Trace actual;
+    Session pending(actual);
+    Check(net.LaunchTcpSession(&pending, "127.0.0.1", port, 128), "submit loopback connection");
+    const auto deadline = std::chrono::steady_clock::now() + 250ms;
+    while (!actual.Failed && std::chrono::steady_clock::now() < deadline) {
+        net.EarlyUpdate(&runtime);
+        Check(!actual.Connected && !actual.Closed, "unexpected connection to non-listener");
+        std::this_thread::sleep_for(1ms);
+    }
+    if (!actual.Failed) {
+        Check(pending._Pipe, "pending connection detached before terminal");
+        pending.Close();
+        Check(!actual.Failed, "cancel invoked callback inline");
+        Host::Deliver(net, Host::Take(net, EventKind::Closed));
+        std::puts("Loopback SYN timed out, explicit cancellation delivered");
+    } else {
+        std::puts("Loopback connection rejected before deadline");
+    }
+    Host::Empty(net);
+    Check(actual.Failed == 1 && !actual.Connected && !actual.Closed && !pending._Pipe,
+          "loopback rejection or timeout must produce one failure");
+#endif
     ClosePeer(unlistened);
-    Check(trace.Failed == 1 && !trace.Connected && !trace.Closed, "connect failure one terminal");
 }
 
 void VerifyEarlyEof(Net& net) {
@@ -617,6 +654,8 @@ int main() {
     VerifyRemoteOrder(*net);
     std::puts("PASS send/receive/close interleavings and paused Update");
     VerifyCancelAndDelete(*net);
+    VerifyConnectFailure(*net);
+    std::puts("PASS connect failure terminal and credit recovery");
     VerifyListen(*net);
     VerifyEarlyEof(*net);
     VerifyContinuation(*net);

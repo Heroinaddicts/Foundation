@@ -5,6 +5,11 @@ include("../../UtilsApi.cmake")
 include("../../Components/Net/Sources.cmake")
 find_package(Threads REQUIRED)
 add_library(NetCheckRuntime STATIC ../SafeThreadChecks/ThreadCheckUtils.cpp ${NET_RUNTIME_SOURCES})
+if(APPLE)
+    # Limit fault injection to the standalone POSIX worker translation unit.
+    set_property(SOURCE ../../Components/Net/Posix/Net.cpp APPEND PROPERTY
+        COMPILE_OPTIONS -include "${CMAKE_CURRENT_SOURCE_DIR}/MacConnectFault.h")
+endif()
 target_include_directories(NetCheckRuntime PUBLIC ../../Components/Net ../../Components ../../Components/Interface ../../FoundationApi)
 target_link_libraries(NetCheckRuntime PUBLIC Foundation::UtilsApi Threads::Threads)
 if(WIN32)
