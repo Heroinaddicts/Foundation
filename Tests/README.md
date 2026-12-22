@@ -1,9 +1,16 @@
-Run the crash artifact settings checks in a dedicated build directory:
+# Foundation regression checks
+
+Run these commands from the Foundation root. Use a fresh directory for each run and remove only the files created by that run after reviewing the results.
+
+## Crash artifact settings
+
+Configure the [two dump settings checks](DumpSettings/CMakeLists.txt) in a private directory. The following commands use a POSIX shell.
 
 ```sh
-cmake -S Tests/DumpSettings -B Bin/DumpChecks
-cmake --build Bin/DumpChecks --config Release
-ctest --test-dir Bin/DumpChecks -C Release --output-on-failure
+build="$(mktemp -d "$PWD/.dumps.XXXXXXXX")"
+cmake -S Tests/DumpSettings -B "$build" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$build" --config Release
+ctest --test-dir "$build" -C Release --no-tests=error --output-on-failure
 ```
 
 Call `FoundationUtils::XDumper::GetInstance({"dumps", "session-12", "1"})`
@@ -12,15 +19,17 @@ root, run identifier and generation. The strings only need to live through
 that call. Without arguments the defaults remain `Dump`, `unmanaged`
 and `unknown`. Both checks verify directory creation without raising a crash.
 
-Run the focused manual ownership regression check from the Foundation directory:
+## macOS ownership and task checks
+
+Use the same shell for both ownership checks. Keep the executable until the optional dynamic-library run finishes. A private directory also keeps compiler-generated debug symbols out of `Tests/`.
 
 ```sh
+checks="$(mktemp -d "$PWD/.ownership.XXXXXXXX")"
 c++ -std=c++20 -g -fsanitize=address,undefined -DFOUNDATION_MACOS \
   -I FoundationApi -I Utils Tests/ManualOwnership.cpp \
   Utils/JsonCpp/LunokiJsonReader.cpp Utils/JsonCpp/LunokiJsonValue.cpp \
-  Utils/JsonCpp/LunokiJsonWriter.cpp -o Tests/ManualOwnership.check
-./Tests/ManualOwnership.check
-rm Tests/ManualOwnership.check
+  Utils/JsonCpp/LunokiJsonWriter.cpp -o "$checks/ManualOwnership.check"
+"$checks/ManualOwnership.check"
 ```
 
 Covers expired network event handles, callback self-destruction and exceptions,
@@ -30,7 +39,9 @@ compiles the Excel headers. It does not validate SSH or a complete library build
 Session destruction occurs after producer threads have joined; concurrent derived
 destruction is not supported by this check or guaranteed by the dispatch registry.
 
-The Task completion budget check uses the real TaskManager with isolated workers,
+The task check below assumes the same `checks` directory and a matching
+`Bin/libFoundationUtils.a` from the Foundation build. Adjust the library path
+if you configured a different `FOUNDATION_BIN_DIR`. It runs TaskManager with isolated workers,
 without starting network or database services. It verifies default and expanded
 budgets, invalid-budget rejection, Update-thread callbacks and TaskGroup dispatch:
 
@@ -38,8 +49,8 @@ budgets, invalid-budget rejection, Update-thread callbacks and TaskGroup dispatc
 c++ -std=c++20 -DFOUNDATION_MACOS -I FoundationApi -I Utils -I Components/Interface \
   Tests/TaskCompletionBudget.cpp Components/Task/TaskManager.cpp \
   Components/Task/TaskGroup.cpp Bin/libFoundationUtils.a -lpthread -liconv \
-  -o build/TaskCompletionBudget.check
-./build/TaskCompletionBudget.check
+  -o "$checks/TaskCompletionBudget.check"
+"$checks/TaskCompletionBudget.check"
 ```
 
 To also verify dispatch across a hidden-symbol macOS dynamic library, build the
@@ -49,12 +60,13 @@ and dispatches are gone):
 ```sh
 c++ -std=c++20 -g -fsanitize=address,undefined -fvisibility=hidden -dynamiclib \
   -DFOUNDATION_MACOS -I FoundationApi -I Utils Tests/SessionModule.cpp \
-  -o Tests/SessionModule.check.dylib
-./Tests/ManualOwnership.check ./Tests/SessionModule.check.dylib
-rm Tests/SessionModule.check.dylib
+  -o "$checks/SessionModule.check.dylib"
+"$checks/ManualOwnership.check" "$checks/SessionModule.check.dylib"
 ```
 
-On macOS, run the detached process check from the Foundation directory:
+## macOS process and platform checks
+
+Run the detached process check from the Foundation directory:
 
 ```sh
 (
@@ -79,11 +91,12 @@ and the dependency root containing the installed vcpkg prefix. The tests are
 opt-in and do not change parent project builds.
 
 ```sh
+build="$(mktemp -d "$PWD/.platform.XXXXXXXX")"
 cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release \
   -DFOUNDATION_BIN_DIR="$build/bin" -DFOUNDATION_DEPS_DIR="$deps" \
   -DFOUNDATION_AUTO_INSTALL_THIRD_PARTY=OFF -DFOUNDATION_BUILD_MAC_CHECKS=ON
 cmake --build "$build" --parallel 3
-ctest --test-dir "$build" --output-on-failure
+ctest --test-dir "$build" --no-tests=error --output-on-failure
 ```
 
 `FoundationMacPlatform` loads the actual dylib. Exit codes identify the failing
@@ -97,6 +110,8 @@ with a numeric process group ID. Descendants that leave the group are outside
 this lifetime boundary.
 
 `FoundationMacDetachedProcess` runs the independent launch check described above.
+
+## SFTP checks
 
 ### SFTP directory check
 
