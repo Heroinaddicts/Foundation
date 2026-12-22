@@ -78,6 +78,19 @@ int main() {
         }
         Check(drained == TunnelWriteQueue::Limit, "truncated queued data");
         Check(!queue.Append(frame.data(), TunnelWriteQueue::Limit + 1), "oversized chunk");
+
+        // A shell can queue new input while a short channel write is being
+        // retried. The next write must finish the unmodified original span.
+        Check(queue.Append("abcdef", 6, 6), "shell queue fill");
+        const auto original = queue.Front();
+        queue.Consume(2);
+        Check(queue.Append("gh", 2, 6) && !queue.Append("ij", 2, 6), "short write capacity");
+        const auto retry = queue.Front();
+        Check(retry.data() == original.data() + 2 &&
+            std::string_view(retry.data(), retry.size()) == "cdef", "short write retry");
+        queue.Consume(retry.size());
+        const auto next = queue.Front();
+        Check(std::string_view(next.data(), next.size()) == "gh", "queued shell input intact");
         std::cout << "SFTP path, process and tunnel pressure checks passed\n";
         return 0;
     }

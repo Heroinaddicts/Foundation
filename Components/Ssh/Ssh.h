@@ -10,7 +10,7 @@ namespace Foundation {
     class SshSession;
     class SshTcpTunnel;
 
-    class Ssh final : public ISsh, public ISftpVerifiedApi {
+    class Ssh final : public ISsh, public ISftpVerifiedApi, public ISshVerifiedApi {
     public:
         Ssh() = default;
         ~Ssh() override;
@@ -26,6 +26,10 @@ namespace Foundation {
         void Connect(
             const SshConnectOptions& options,
             const fSshConnect& callback) override;
+        void ConnectSshVerified(
+            const SshConnectOptions& options,
+            const std::string& confirmedHostKey,
+            const fSshConnect& callback) override;
         void ConnectSftp(
             const SshConnectOptions& options,
             const fSftpConnect& callback) override;
@@ -38,6 +42,10 @@ namespace Foundation {
             const SshTcpTunnelOptions& options) override;
 
     private:
+        void StartShell(
+            const SshConnectOptions& options,
+            const fSshConnect& callback,
+            std::optional<std::string> confirmation);
         void StartSftp(
             const SshConnectOptions& options,
             const fSftpConnect& callback,

@@ -111,6 +111,29 @@ this lifetime boundary.
 
 `FoundationMacDetachedProcess` runs the independent launch check described above.
 
+## Verified SSH shells
+
+`Tests/SshVerifiedChecks` links a matching, separately built Foundation runtime.
+Set `$runtime` to its private output directory and `$build` to a disposable test
+build directory. Run from the Foundation checkout. With the default options
+`SshVerified.Options` exercises extension discovery and immediate rejection
+of invalid routes without a socket.
+
+```powershell
+cmake -S Tests/SshVerifiedChecks -B $build "-DFOUNDATION_BIN_DIR=$runtime"
+cmake --build $build --config Release
+ctest --test-dir $build -C Release --no-tests=error --output-on-failure
+```
+
+To add `SshVerified.Loopback`, configure with `-DSSH_TEST_LOOPBACK=ON` and
+select a Python interpreter with AsyncSSH installed via `-DPython3_EXECUTABLE=...`.
+The fixture runs two ephemeral loopback endpoints with fresh keys, a temporary
+known-hosts file and a byte echo session. It accepts no commands. It checks
+per-hop challenges, changed keys, indexed authentication errors, concurrent
+ordinary and verified shells, PTY resize, binary I/O, the verified shell's
+8 MiB pending send limit, close during receive, EOF and cancellation on release.
+`SftpPathPolicyChecks` separately exercises short writes and buffer stability.
+
 ## SFTP checks
 
 ### SFTP directory check

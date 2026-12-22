@@ -5,11 +5,9 @@
 #include <utility>
 
 namespace Foundation {
-    SshSession::SshSession(
-        const SshConnectOptions& options,
-        const ISshApi::fSshConnect& connectCallback)
-        : _Options(options),
-        _ConnectCallback(connectCallback) {
+    SshSession::SshSession(const ISshApi::fSshConnect& connectCallback, std::size_t sendLimit)
+        : _ConnectCallback(connectCallback),
+        _SendLimit(sendLimit) {
     }
 
     SshSession::~SshSession() {
@@ -21,30 +19,31 @@ namespace Foundation {
         }
     }
 
-    bool SshSession::Start(INetApi* const netApi, ITimerApi* const timerApi) {
+    bool SshSession::Start(
+        INetApi* const netApi,
+        ITimerApi* const timerApi,
+        const SshConnectOptions& options,
+        std::optional<std::string> confirmation) {
         if (_State != eSshState::Created || !netApi || !timerApi || _Route) {
             return false;
         }
 
-        _Route = new SshRoute(
-            std::move(_Options),
-            [this](
-                const bool succeed,
-                const eSshConnectError error,
-                const std::string& message) {
-                OnRouteConnected(succeed, error, message);
-            },
-            [this]() {
-                DriveStateMachine();
-            },
-            [this]() {
-                OnConnectTimeout();
-            },
-            [this]() {
-                OnRouteDisconnected();
-            });
-        if (!_Route
-            || !_Route->Start(netApi, timerApi)) {
+        try {
+            _Route = new SshRoute(
+                options,
+                [this](bool succeed, eSshConnectError error, const std::string& message) {
+                    OnRouteConnected(succeed, error, message);
+                },
+                [this]() { DriveStateMachine(); },
+                [this]() { OnConnectTimeout(); },
+                [this]() { OnRouteDisconnected(); },
+                std::move(confirmation));
+        }
+        catch (...) {
+            Fail(eSshConnectError::InternalError, "Failed to allocate SSH route.");
+            return false;
+        }
+        if (!_Route->Start(netApi, timerApi)) {
             OnRouteConnected(
                 false,
                 eSshConnectError::TcpConnectFailed,
@@ -75,7 +74,9 @@ namespace Foundation {
             return false;
         }
         const char* const bytes = static_cast<const char*>(data);
-        _SendBuffer.insert(_SendBuffer.end(), bytes, bytes + size);
+        if (!_Writes.Append(bytes, size, _SendLimit)) {
+            return false;
+        }
         DriveStateMachine();
         return true;
     }
@@ -268,14 +269,7 @@ namespace Foundation {
                         continueDriving = false;
                         break;
                     }
-                    if (_SendOffset < _SendBuffer.size()) {
-                        _Route->HandleWouldBlock();
-                        continueDriving = false;
-                        break;
-                    }
-                    if (!ReadChannelOutput()) {
-                        continueDriving = false;
-                    }
+                    ReadChannelOutput();
                     continueDriving = false;
                     break;
                 default:
@@ -316,17 +310,19 @@ namespace Foundation {
     }
 
     bool SshSession::FlushChannelWrites() {
-        while (_SendOffset < _SendBuffer.size()) {
-            const char* const data = _SendBuffer.data() + _SendOffset;
-            const std::size_t remaining = _SendBuffer.size() - _SendOffset;
+        while (_State == eSshState::Connected && _Channel) {
+            const auto bytes = _Writes.Front();
+            if (bytes.empty()) {
+                break;
+            }
             const ssize_t result = libssh2_channel_write_ex(
                 _Channel,
                 0,
-                data,
-                remaining);
-            if (result == LIBSSH2_ERROR_EAGAIN) {
+                bytes.data(),
+                bytes.size());
+            if (result == LIBSSH2_ERROR_EAGAIN || result == 0) {
                 _Route->HandleWouldBlock();
-                return true;
+                return false;
             }
             if (result < 0) {
                 Fail(
@@ -334,20 +330,19 @@ namespace Foundation {
                     GetSessionError("Failed to write SSH shell channel."));
                 return false;
             }
-            _SendOffset += static_cast<std::size_t>(result);
+            _Writes.Consume(static_cast<std::size_t>(result));
             _Route->NotifyProgress();
         }
-        if (_SendOffset == _SendBuffer.size()) {
-            _SendBuffer.clear();
-            _SendOffset = 0;
-        }
-        return true;
+        return _State == eSshState::Connected;
     }
 
-    bool SshSession::ReadChannelOutput() {
+    void SshSession::ReadChannelOutput() {
         char buffer[16 * 1024];
+        constexpr int batch = 16;
+        bool more = false;
         for (const int streamId : {0, SSH_EXTENDED_DATA_STDERR}) {
-            for (int iteration = 0; iteration < 16; ++iteration) {
+            int iteration = 0;
+            for (; iteration < batch; ++iteration) {
                 const ssize_t result = libssh2_channel_read_ex(
                     _Channel,
                     streamId,
@@ -360,7 +355,7 @@ namespace Foundation {
                         buffer,
                         static_cast<std::uint32_t>(result));
                     if (_State != eSshState::Connected) {
-                        return false;
+                        return;
                     }
                     continue;
                 }
@@ -373,14 +368,19 @@ namespace Foundation {
                 Fail(
                     eSshConnectError::ChannelFailed,
                     GetSessionError("Failed to read SSH shell channel."));
-                return false;
+                return;
             }
+            more |= iteration == batch;
+        }
+        if (more) {
+            // A full batch may leave buffered bytes even after the last TCP
+            // event. Drain the tail before acting on a remote EOF.
+            _Route->RequestActivity();
+            return;
         }
         if (_Channel && libssh2_channel_eof(_Channel)) {
             Close();
-            return false;
         }
-        return true;
     }
 
     void SshSession::NotifyEvent(
@@ -441,6 +441,7 @@ namespace Foundation {
         if (channel) {
             (void)libssh2_channel_free(channel);
         }
+        _Writes = TunnelWriteQueue();
     }
 
     std::string SshSession::GetSessionError(const std::string& fallback) const {

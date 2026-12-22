@@ -8,10 +8,24 @@
 #include <libssh2.h>
 
 #include <algorithm>
+#include <limits>
 #include <new>
 #include <utility>
 
 namespace Foundation {
+    namespace {
+        bool IsStrictRoute(const SshConnectOptions& options) {
+            const auto strict = [](const SshEndpointOptions& endpoint) {
+                return endpoint._HostKeyPolicy == eSshHostKeyPolicy::Strict
+                    && endpoint._Host.find_first_of(" \r\n\t,[]") == std::string::npos
+                    && endpoint._Host.find('\0') == std::string::npos
+                    && endpoint._KnownHostsPath.find('\0') == std::string::npos;
+            };
+            return strict(options._Target)
+                && std::all_of(options._JumpHosts.begin(), options._JumpHosts.end(), strict);
+        }
+    }
+
     Ssh::~Ssh() {
         Release(nullptr);
     }
@@ -102,6 +116,27 @@ namespace Foundation {
     void Ssh::Connect(
         const SshConnectOptions & options,
         const fSshConnect & callback) {
+        StartShell(options, callback, std::nullopt);
+    }
+
+    void Ssh::ConnectSshVerified(
+        const SshConnectOptions& options,
+        const std::string& confirmedHostKey,
+        const fSshConnect& callback) {
+        if (!IsStrictRoute(options)) {
+            if (callback) {
+                callback(false, nullptr, eSshConnectError::InvalidOptions,
+                    "Verified SSH requires valid host names and strict checking at every hop.");
+            }
+            return;
+        }
+        StartShell(options, callback, confirmedHostKey);
+    }
+
+    void Ssh::StartShell(
+        const SshConnectOptions& options,
+        const fSshConnect& callback,
+        std::optional<std::string> confirmation) {
         std::string errorMessage;
         if (!_Launched || !_NetApi || !_TimerApi || !ValidateOptions(options, errorMessage)) {
             if (callback) {
@@ -110,16 +145,22 @@ namespace Foundation {
             return;
         }
 
-        SshSession * session = new (std::nothrow) SshSession(options, callback);
-        if (!session) {
+        // The original Connect contract does not impose an application limit.
+        const std::size_t sendLimit = confirmation.has_value()
+            ? ISshVerifiedApi::MaxPendingSendBytes : (std::numeric_limits<std::size_t>::max)();
+        SshSession* session = nullptr;
+        try {
+            session = new SshSession(callback, sendLimit);
+            _Sessions.push_back(session);
+        }
+        catch (...) {
+            delete session;
             if (callback) {
                 callback(false, nullptr, eSshConnectError::InternalError, "Failed to allocate SSH session.");
             }
             return;
         }
-
-        _Sessions.push_back(session);
-        session->Start(_NetApi, _TimerApi);
+        session->Start(_NetApi, _TimerApi, options, std::move(confirmation));
     }
 
     void Ssh::ConnectSftp(
@@ -132,14 +173,7 @@ namespace Foundation {
         const SshConnectOptions& options,
         const std::string& confirmedHostKey,
         const fSftpConnect& callback) {
-        const auto strict = [](const SshEndpointOptions& endpoint) {
-            return endpoint._HostKeyPolicy == eSshHostKeyPolicy::Strict
-                && endpoint._Host.find_first_of(" \r\n\t,[]") == std::string::npos
-                && endpoint._Host.find('\0') == std::string::npos
-                && endpoint._KnownHostsPath.find('\0') == std::string::npos;
-        };
-        if (!strict(options._Target)
-            || !std::all_of(options._JumpHosts.begin(), options._JumpHosts.end(), strict)) {
+        if (!IsStrictRoute(options)) {
             if (callback) {
                 callback(false, nullptr, eSshConnectError::InvalidOptions,
                     "Verified SFTP requires valid host names and strict checking at every hop.");

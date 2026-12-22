@@ -8,9 +8,9 @@ namespace Foundation {
     class TunnelWriteQueue {
     public:
         static constexpr std::size_t Limit = 8 * 1024 * 1024;
-        bool Append(const char* bytes, std::size_t size) {
-            const auto remaining = _Sending.size() - _Offset;
-            if (size > Limit - remaining - _Queued.size()) return false;
+        bool Append(const char* bytes, std::size_t size, std::size_t limit = Limit) {
+            const auto pending = _Sending.size() - _Offset + _Queued.size();
+            if (pending > limit || size > limit - pending) return false;
             _Queued.insert(_Queued.end(), bytes, bytes + size);
             return true;
         }

@@ -2,21 +2,21 @@
 #define SSH_SESSION_H
 
 #include "Header.h"
+#include "TunnelWriteQueue.h"
 
 namespace Foundation {
     class SshRoute;
 
     class SshSession final : public ISshSession {
     public:
-        SshSession(
-            const SshConnectOptions& options,
-            const ISshApi::fSshConnect& connectCallback);
+        SshSession(const ISshApi::fSshConnect& connectCallback, std::size_t sendLimit);
         ~SshSession() override;
 
         SshSession(const SshSession&) = delete;
         SshSession& operator=(const SshSession&) = delete;
 
-        bool Start(INetApi* netApi, ITimerApi* timerApi);
+        bool Start(INetApi* netApi, ITimerApi* timerApi,
+            const SshConnectOptions& options, std::optional<std::string> confirmation);
         bool CanDestroy() const;
 
         void RegisterEvent(
@@ -47,7 +47,7 @@ namespace Foundation {
         void DriveStateMachine();
         bool FlushChannelWrites();
         bool ApplyTerminalResize();
-        bool ReadChannelOutput();
+        void ReadChannelOutput();
         void NotifyEvent(eSshSessionEvent event, const void* data, std::uint32_t size);
         void CompleteConnect(
             bool success,
@@ -59,11 +59,10 @@ namespace Foundation {
 
         static constexpr std::size_t s_EventCount = 3;
 
-        SshConnectOptions _Options;
         ISshApi::fSshConnect _ConnectCallback;
         std::array<std::vector<fSshSessionEvent>, s_EventCount> _Events;
-        std::vector<char> _SendBuffer;
-        std::size_t _SendOffset = 0;
+        TunnelWriteQueue _Writes;
+        const std::size_t _SendLimit;
         std::uint32_t _PendingTerminalColumns = 0;
         std::uint32_t _PendingTerminalRows = 0;
         SshRoute* _Route = nullptr;
@@ -72,7 +71,6 @@ namespace Foundation {
         bool _ConnectCallbackCalled = false;
         bool _Connected = false;
         bool _DisconnectEventCalled = false;
-        bool _CanDestroy = false;
         bool _Driving = false;
         bool _DrivePending = false;
     };

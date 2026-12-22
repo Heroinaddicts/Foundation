@@ -397,6 +397,32 @@ namespace Foundation {
             const std::string& confirmedHostKey,
             const ISshApi::fSftpConnect& callback) = 0;
     };
+
+    // Optional shell extension. Discover via dynamic_cast from ISshApi*.
+    // Use the same strict per-hop confirmation and indexed error messages
+    // as ISftpVerifiedApi. An empty confirmation requests verification.
+    // Retry only the identical chain with the explicitly confirmed message.
+    class ISshVerifiedApi {
+    public:
+        virtual ~ISshVerifiedApi() = default;
+
+        // Shells opened by this extension accept up to 8 MiB of bytes not
+        // yet written to the SSH channel. Send returns false for an entire
+        // request that would exceed this limit. No prefix is accepted and
+        // the connection stays open. Channel progress restores capacity.
+        // Closing the channel discards pending bytes and frees the queue.
+        static constexpr std::uint32_t MaxPendingSendBytes = 8 * 1024 * 1024;
+
+        // Call on the Foundation update thread. Arguments are copied for
+        // asynchronous use. Completion runs on that thread and can be inline
+        // on failure. The message is borrowed for the callback. A successful
+        // session belongs to Foundation until disconnect or shutdown. Close
+        // it if the request is no longer wanted when completion arrives.
+        virtual void ConnectSshVerified(
+            const SshConnectOptions& options,
+            const std::string& confirmedHostKey,
+            const ISshApi::fSshConnect& callback) = 0;
+    };
 }
 
 #endif // SSH_API_H
