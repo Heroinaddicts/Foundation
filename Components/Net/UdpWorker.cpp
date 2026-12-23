@@ -78,10 +78,10 @@ namespace Foundation::Udp {
     }
 
     Message* Pipe::AllocateReceive(int size, const sockaddr_in& from) {
-        // Leave one normal dispatch batch for active receivers under pressure.
-        // No separate allocation or reduction in the normal receive limit.
+        // Only an empty queue can take a message from the last batch of
+        // shared credit. Backlogged receivers must drain before using it.
         constexpr unsigned reserve = DispatchBatch * (MaxMessage + sizeof(Message));
-        return Message::Allocate(Port.Owner.Receiving, size, from, Paused ? MaxBytes - reserve : MaxBytes);
+        return Message::Allocate(Port.Owner.Receiving, size, from, InCount ? MaxBytes - reserve : MaxBytes);
     }
 
     bool Pipe::Offer(const sockaddr_in& from, const void* data, int size) {

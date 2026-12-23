@@ -43,12 +43,9 @@ namespace Foundation::Udp {
         Pipe* Next = nullptr;
         bool Connected = false;
         const bool UsesFixedSlot;
-        // Owner only. Independent of endpoint rotation. Keep the first
-        // snapshot until the entire chain of reentrant resumes unwinds.
-        Pipe* NextResume = nullptr;
-        unsigned ResumeCount = 0;
+        bool Paused = false; // Owner only, gates OnReceive and nothing else.
 
-        std::atomic<bool> Closing{false}, Paused{false}, Ready{false}, Finished{false};
+        std::atomic<bool> Closing{false}, Ready{false}, Finished{false};
         Queue<Message*, 256> Out;
         Queue<Message*, 256> In;
         std::atomic<unsigned> InCount{0};
@@ -143,13 +140,7 @@ namespace Foundation::Udp {
                     eReliableUdpSessionPolicy policy = eReliableUdpSessionPolicy::Fixed);
         void Dispatch(UInt64 deadline);
         void DispatchPipe(Endpoint& ep, Pipe& pipe, UInt64 deadline);
-        void Deliver(Pipe* poll = nullptr, UInt64 deadline = 0);
-        void DeliverMessages(Pipe& pipe, unsigned count, UInt64 deadline);
-        void EndDelivery();
-        bool Delivering = false;
-        bool RevisitResumes = false;
-        Pipe* ResumeHead = nullptr;
-        Pipe* ResumeTail = nullptr;
+        void DeliverMessages(Pipe& pipe, UInt64 deadline);
         void Accept(Endpoint& ep, Pipe& pipe);
         void Append(Endpoint* ep);
 

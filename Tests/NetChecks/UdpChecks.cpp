@@ -129,8 +129,7 @@ struct Datagram final : Foundation::IUdper {
     }
 };
 
-// Observe the worker publication directly. No sleeps or Update calls can
-// mistake a later socket read for the snapshot already available to Resume.
+// Confirm that the worker publishes complete messages before we resume.
 template<class Socket>
 auto& PipeOf(Socket& socket) {
     Check(socket._Pipe != nullptr, "missing test pipe");
@@ -170,12 +169,23 @@ void VerifyDatagramResume(Peers peers) {
             Buffered(b, unsigned(expected.size()));
             peers.Server.EarlyUpdate(&runtime);
             Check(b.Messages.size() == 1, "nested update entered resume");
+            std::this_thread::sleep_for(3ms);
         }
     };
     b.Resume();
-    Check(b.Messages == expected && PipeOf(b).InCount == 1, "resume did not drain exactly the UDP snapshot");
-    peers.Wait([&] { return b.Messages.size() == expected.size() + 1; }, "late datagram missing");
-    Check(b.Messages.back() == "later", "late datagram out of order");
+    b.Resume();
+    Check(b.Messages.empty() && PipeOf(b).InCount == 24, "synchronous datagram resume");
+    peers.Server.EarlyUpdate(&runtime);
+    Check(b.Messages.size() == 1, "datagram resume bypassed time budget");
+    size_t previous = 1;
+    peers.Wait([&] {
+        const auto count = b.Messages.size();
+        Check(count - previous <= 16, "datagram resume bypassed batch");
+        previous = count;
+        return count == expected.size() + 1;
+    }, "late datagram missing");
+    expected.emplace_back("later");
+    Check(b.Messages == expected, "datagrams out of order");
     a.Pause();
     b.Pause();
     Check(b.Send(Loopback, a.LocalPort(), "a1", 2), "send a1");
@@ -206,8 +216,10 @@ void VerifyDatagramResume(Peers peers) {
         inside = false;
     };
     a.Resume();
-    Check(sequence == std::vector<std::string>{"a1", "b1", "a2"} && PipeOf(a).InCount == 1,
-          "cross-resume lost the unfinished snapshot or chased later arrivals");
+    Check(sequence.empty(), "cross-resume entered a callback");
+    peers.Wait([&] { return sequence.size() >= 4; }, "cross-resume stalled");
+    Check(sequence == std::vector<std::string>{"a1", "b1", "a2", "a3"},
+          "cross-resume reordered data");
     a.Close();
     b.Close();
     peers.Wait([&] { return a.Closed && b.Closed; }, "close paused datagram pair");
@@ -383,7 +395,7 @@ void VerifyReliableResume(Peers peers) {
     std::vector<std::string> expected;
     for (int i = 0; i < 48; ++i) {
         expected.push_back(i == 19 ? std::string(65536, 'f') : std::to_string(i));
-        Check(sender.Send(expected.back().data(), int(expected.back().size())), "reliable snapshot send");
+        Check(sender.Send(expected.back().data(), int(expected.back().size())), "reliable buffered send");
     }
     Buffered(first, 1);
     Buffered(target, unsigned(expected.size()));
@@ -406,18 +418,33 @@ void VerifyReliableResume(Peers peers) {
         --depth;
     };
     target.Resume();
-    Check(target.T.Messages.size() == 2 && PipeOf(target).InCount == 46, "second pause ignored");
-    bool threw = false;
-    try { target.Resume(); } catch (const std::runtime_error&) { threw = true; }
-    Check(threw && target.T.Messages.size() == 3 && PipeOf(target).InCount == 45,
-          "exception lost or over-consumed the snapshot");
     target.Resume();
+    Check(target.T.Messages.empty() && PipeOf(target).InCount == 48 && PipeOf(target).Port.Pipes == &PipeOf(first),
+          "reliable resume entered dispatch or rotated queues");
+    peers.Wait([&] { return target.T.Messages.size() >= 2; }, "reliable resume stalled");
+    Check(target.T.Messages.size() == 2 && PipeOf(target).InCount == 46, "second pause ignored");
+    target.Resume();
+    Check(target.T.Messages.size() == 2, "receive exception escaped from resume");
+    bool threw = false;
+    try { peers.Wait([&] { return target.T.Messages.size() > 2; }, "exception path stalled"); }
+    catch (const std::runtime_error&) { threw = true; }
+    Check(threw && target.T.Messages.size() == 3 && PipeOf(target).InCount == 45,
+          "exception lost or over-consumed queued data");
+    target.Resume();
+    Check(target.T.Messages.size() == 3, "redundant resume dispatched data");
+    size_t previous = 3;
+    peers.Wait([&] {
+        const auto count = target.T.Messages.size();
+        Check(count - previous <= 16, "reliable resume bypassed batch");
+        previous = count;
+        return count >= expected.size();
+    }, "reliable queue stalled without new input");
     Check(target.T.Messages == expected && !PipeOf(target).InCount && !depth,
-          "reliable Resume stopped at poll limit, reordered or duplicated");
-    Check(first.T.Messages.empty() && first.IsConnected() && PipeOf(target).Port.Pipes == &PipeOf(first),
-          "resume touched another pipe or rotated the endpoint");
+          "reliable resume reordered or duplicated data");
+    Check(first.T.Messages.empty() && first.IsConnected() && PipeOf(first).InCount == 1,
+          "resume affected the paused peer");
     target.Pause();
-    Check(sender.Send("close", 5) && sender.Send("skip", 4), "close snapshot send");
+    Check(sender.Send("close", 5) && sender.Send("skip", 4), "close buffered send");
     Buffered(target, 2);
     sender.Shut();
     const auto end = std::chrono::steady_clock::now() + 5s;
@@ -428,10 +455,13 @@ void VerifyReliableResume(Peers peers) {
     target.Received = {};
     target.Mode = Session::CloseReceive;
     target.Resume();
-    Check(target.T.Messages.size() == expected.size() + 1 && !target.T.Closed && first.IsConnected(),
-          "close did not interrupt non-head delivery");
+    Check(target.T.Messages == expected && !target.T.Closed, "resume entered receive or terminal callback");
     peers.Wait([&] { return target.T.Closed && sender.T.Closed; }, "close terminal missing");
+    Check(target.T.Messages.size() == expected.size() + 1 && target.T.Messages.back() == "close" && first.IsConnected(),
+          "close did not interrupt delivery");
     first.Resume();
+    Check(first.T.Messages.empty(), "head session resumed synchronously");
+    peers.Wait([&] { return !first.T.Messages.empty(); }, "resume of peer stalled");
     Check(first.T.Messages == std::vector<std::string>{"side"}, "head session damaged by resume");
     first.Pause();
     Check(other.Send("pending", 7), "paused disconnect send");
@@ -445,6 +475,8 @@ void VerifyReliableResume(Peers peers) {
     Check(sender.Send("one", 3) && sender.Send("two", 3), "resume target deletion sends");
     Buffered(*doomed, 2);
     doomed->Resume();
+    Check(!disposable.Destroyed && disposable.Messages.empty(), "resume destroyed the target synchronously");
+    peers.Wait([&] { return disposable.Destroyed; }, "resumed receive did not destroy target");
     Check(disposable.Destroyed == 1 && disposable.Messages == std::vector<std::string>{"one"},
           "target deletion did not stop resume");
     peers.Wait([&] { return !sender._Pipe; }, "remote close after target deletion");
@@ -481,26 +513,31 @@ void VerifyPausedCredit(Peers peers) {
         const unsigned initial = budget.load();
         Check(initial <= MaxBytes - reserve && initial + charge > MaxBytes - reserve,
               "paused queue reserve accounting");
-        // Active pipes retain all the remaining normal credit.
+        // An empty queue can take one message, regardless of Pause. Even
+        // an unpaused queue with no consumer cannot hoard the reserve.
         {
             Pipe active(port, {}, 0);
-            while (active.Offer(from, large.data(), EndpointIo::MaxDatagram)) {}
-            Check(budget.load() <= MaxBytes && budget.load() + charge > MaxBytes,
-                  "active credit shrunk or exceeded the instance limit");
+            Check(active.Offer(from, large.data(), EndpointIo::MaxDatagram)
+                  && !active.Offer(from, large.data(), EndpointIo::MaxDatagram)
+                  && budget.load() == initial + charge && budget.load() <= MaxBytes,
+                  "backlog consumed shared reserve or exceeded the instance limit");
         }
         Check(initial == budget.load(), "active credit not released");
         paused.Pause();
-        Check(sender2.Send(large.data(), MaxMessage), "reliable pressure send");
+        Check(sender2.Send("first", 5) && sender2.Send(large.data(), MaxMessage), "reliable pressure send");
+        Buffered(paused, 1);
         for (unsigned n = 1; n <= 3; ++n) {
             Check(sender.Send(large.data(), MaxMessage), "live send under pressure");
             peers.Wait([&] { return rx.Messages.size() == n; }, "active receive starved by paused queues");
-            Check(rx.Messages.back() == large && !PipeOf(paused).InCount && rx2.Messages.empty(),
+            Check(rx.Messages.back() == large && PipeOf(paused).InCount == 1 && rx2.Messages.empty(),
                   "active bytes or paused backpressure incorrect");
         }
     }
-    Buffered(paused, 1);
+    Buffered(paused, 2);
     paused.Resume();
-    Check(rx2.Messages == std::vector<std::string>{large} && !budget.load(),
+    Check(rx2.Messages.empty(), "credit recovery dispatched from resume");
+    peers.Wait([&] { return rx2.Messages.size() >= 2; }, "credit recovery stalled");
+    Check(rx2.Messages == std::vector<std::string>{"first", large} && !budget.load(),
           "backpressured reliable message or receive credit lost");
     Disconnect(peers, sender, live);
     Disconnect(peers, sender2, paused);
@@ -602,6 +639,7 @@ void VerifyBackpressure(Peers peers) {
     }
     Check(!queued.empty() && queued.size() < 4096 && client.IsConnected(), "unbounded or fatal queue pressure");
     accepted.Resume();
+    Check(incoming.Messages.empty(), "resume delivered backpressured messages synchronously");
     const auto drained = [&] {
         Check(std::chrono::steady_clock::now() < deadline, "reliable queue did not recover within two seconds");
         return incoming.Messages.size() >= queued.size();
@@ -793,6 +831,8 @@ void VerifyCallbackShutdown(Peers peers) {
             Buffered(sink, i);
         }
         sink.Resume();
+        Check(sink._Pipe && !sink.Count, "resume shutdown ran outside Update");
+        sink.Network->EarlyUpdate(&runtime);
         Check(!sink._Pipe && sink.Count == 1, "resume shutdown left bindings or callbacks");
         if (!destroy) delete sink.Network;
         CheckPortFree(peers, port);

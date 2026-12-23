@@ -63,7 +63,7 @@ namespace Foundation {
         bool OnOwner() const;
         bool StartNetwork();
         void StopNetwork();
-        void UpdateNetwork(Udp::State* resume = nullptr);
+        void UpdateNetwork();
         void EndDispatch();
         void Destroy();
         void Control(Request request);
@@ -72,6 +72,9 @@ namespace Foundation {
         void Dispatch(const Event& event);
         void Ready(const Event& event);
         void Terminal(Id key);
+        bool ReadQueued(const Tcper& pipe) const;
+        void QueueRead(Tcper& pipe);
+        void ContinueRead();
         void Consume(Tcper& pipe);
         bool QueueSend(Id key, Tcp::SendBlock* block);
         std::unordered_map<Id, Tcper*> _Pipes;
@@ -81,7 +84,9 @@ namespace Foundation {
         std::thread::id _OwnerThread{};
         bool _Dispatching = false;
         bool _DeleteAfterDispatch = false;
-        Id _Continue = 0;
+        // Owner-only FIFO of connection IDs. Each pipe supplies one link.
+        Id _Continue = 0, _ContinueTail = 0;
+        bool _EventFirst = false;
         UInt64 _Deadline = 0;
 
         // One producer in each direction. No locking or waiting for the

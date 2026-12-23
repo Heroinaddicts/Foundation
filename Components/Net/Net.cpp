@@ -1,7 +1,6 @@
 #include "Net.h"
 #include "Accepter.h"
 #include "Tcper.h"
-#include "UdpInternal.h"
 
 #include <exception>
 #include <limits>
@@ -95,7 +94,8 @@ namespace Foundation {
         while (_SpareReads.Pull(recv)) delete recv;
         _ReadCredits = ReceiveSlots;
         _Admitted = 0;
-        _Continue = 0;
+        _Continue = _ContinueTail = 0;
+        _EventFirst = false;
         _WakePending = false;
         StopIo();
         _OwnerThread = {};
@@ -264,20 +264,53 @@ namespace Foundation {
         }
     }
 
+    bool Net::ReadQueued(const Tcper& pipe) const {
+        return pipe._NextRead || _ContinueTail == pipe._Key;
+    }
+
+    void Net::QueueRead(Tcper& pipe) {
+        if (ReadQueued(pipe)) return;
+        if (_ContinueTail) _Pipes.at(_ContinueTail)->_NextRead = pipe._Key;
+        else _Continue = pipe._Key;
+        _ContinueTail = pipe._Key;
+    }
+
+    void Net::ContinueRead() {
+        // Closed events defer retirement of linked pipes until this turn.
+        auto& pipe = *_Pipes.at(_Continue);
+        _Continue = pipe._NextRead;
+        if (!_Continue) _ContinueTail = 0;
+        pipe._NextRead = 0;
+        Consume(pipe);
+        if (_Running && pipe._Eof && !ReadQueued(pipe)) Terminal(pipe._Key);
+    }
+
     void Net::Consume(Tcper& pipe) {
-        while (_Running && !pipe._Closing && pipe._Recv.GetDataSize()) {
+        while (_Running && !pipe._Paused && !pipe._Closing && pipe._Readable) {
             const int available = pipe._Recv.GetDataSize();
             int consumed = 0;
-            if (!ITcpSession::DispatchReceive(pipe._Dispatch, pipe._Recv.GetData(), available, consumed)
-                || consumed < 0 || consumed > available) {
+            // A reentrant Pause/Resume cannot schedule the bytes still being
+            // inspected. Only positive progress or fresh input makes them ready.
+            pipe._Readable = false;
+            try {
+                if (!ITcpSession::DispatchReceive(pipe._Dispatch, pipe._Recv.GetData(), available, consumed)
+                    || consumed < 0 || consumed > available) {
+                    pipe.Close();
+                    return;
+                }
+            } catch (...) {
+                // The consumed byte count is unknown. Never replay this prefix.
                 pipe.Close();
-                return;
+                if (pipe._Eof) QueueRead(pipe);
+                throw;
             }
-            if (!consumed || pipe._Closing) return;
+            if (!consumed) return;
             pipe._Recv.ReadOut(consumed);
-            if (FoundationUtils::SafeSystem::Time::GetMicroSecond() >= _Deadline) {
-                if (pipe._Recv.GetDataSize()) _Continue = pipe._Key;
-                break;
+            pipe._Readable = consumed < available;
+            if (pipe._Readable && !pipe._Paused && !pipe._Closing && _Running
+                && FoundationUtils::SafeSystem::Time::GetMicroSecond() >= _Deadline) {
+                QueueRead(pipe);
+                return;
             }
         }
     }
@@ -285,7 +318,17 @@ namespace Foundation {
     void Net::Dispatch(const Event& event) {
         switch (event.Kind) {
         case EventKind::Ready: Ready(event); break;
-        case EventKind::Closed: Terminal(event.Key); break;
+        case EventKind::Closed: {
+            const auto found = _Pipes.find(event.Key);
+            if (found != _Pipes.end() && ReadQueued(*found->second)) {
+                // Only this connection waits for its buffered prefix. A paused
+                // connection drops its backlog at EOF and cannot stall the FIFO.
+                auto& pipe = *found->second;
+                pipe._Eof = true;
+                if (pipe._Paused) pipe._Closing = true;
+            } else Terminal(event.Key);
+            break;
+        }
         case EventKind::Received: {
             const auto found = _Pipes.find(event.Key);
             Tcper* pipe = found == _Pipes.end() ? nullptr : found->second;
@@ -293,8 +336,10 @@ namespace Foundation {
             const bool stored = deliver && pipe->_Recv.GetDataSize() <= MaxBuffered - event.Size
                 && pipe->_Recv.TryWrite(event.Block->Data, event.Size, __FILE__, __LINE__);
             FreeRead(event.Block);
-            if (stored) Consume(*pipe);
-            else if (deliver) pipe->Close();
+            if (stored) {
+                pipe->_Readable = true;
+                if (!pipe->_Paused && !ReadQueued(*pipe)) Consume(*pipe);
+            } else if (deliver) pipe->Close();
             break;
         }
         }
@@ -304,14 +349,13 @@ namespace Foundation {
         if (Launch(foundation)) UpdateNetwork();
     }
 
-    void Net::UpdateNetwork(Udp::State* resume) {
+    void Net::UpdateNetwork() {
         // A nested Update from a callback must not dispatch a terminal and
         // destroy the pipe still being consumed by the outer Update.
         if (!_Running || !OnOwner() || _Dispatching) return;
         _Dispatching = true;
         try {
-            if (resume) resume->Deliver();
-            else PumpEvents();
+            PumpEvents();
         } catch (...) {
             EndDispatch();
             throw;
@@ -329,15 +373,20 @@ namespace Foundation {
         const auto start = FoundationUtils::SafeSystem::Time::GetMicroSecond();
         _Deadline = start + 2000;
         if (_Udp.load(std::memory_order_acquire)) DispatchUdp(start + 1000);
-        // Keep a partial read ahead of EOF without producing events on this thread.
-        if (_Continue) {
-            const auto found = _Pipes.find(_Continue);
-            _Continue = 0;
-            if (found != _Pipes.end()) Consume(*found->second);
-        }
+        // Alternate local continuations and worker events even when a callback
+        // uses the whole time budget. Visit each queued ID at most once here.
+        Id last = _ContinueTail;
         Event event{};
-        while (_Running && !_Continue && FoundationUtils::SafeSystem::Time::GetMicroSecond() < _Deadline
-               && _Events.Pull(event)) Dispatch(event);
+        while (_Running && FoundationUtils::SafeSystem::Time::GetMicroSecond() < _Deadline) {
+            if ((!last || _EventFirst) && _Events.Pull(event)) {
+                _EventFirst = false;
+                Dispatch(event);
+            } else if (last) {
+                if (_Continue == last) last = 0;
+                _EventFirst = true;
+                ContinueRead();
+            } else break;
+        }
     }
 
     void Net::Handle(Request request) {

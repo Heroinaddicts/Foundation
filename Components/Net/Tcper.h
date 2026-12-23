@@ -10,8 +10,8 @@ namespace Foundation {
         Tcper(const Tcper&) = delete;
         Tcper& operator=(const Tcper&) = delete;
 
-        void Pause() override {}
-        void Resume() override {}
+        void Pause() override;
+        void Resume() override;
         void Close() override;
         void Send(const void* data, int size, bool immediately) override;
         std::string RemoteIp() const override { return _RemoteIP; }
@@ -29,6 +29,10 @@ namespace Foundation {
         const bool _Active;
         bool _Connected = false;
         bool _Closing = false;
+        bool _Paused = false;
+        bool _Readable = false; // False during OnReceive and after a zero-byte result.
+        bool _Eof = false;
+        Tcp::Id _NextRead = 0;
         ITcpSession* _Session = nullptr;
         TcpSessionDispatchHandle _Dispatch{};
         std::string _RemoteIP;

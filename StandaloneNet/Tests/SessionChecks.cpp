@@ -211,6 +211,7 @@ namespace {
         net.Wait([&] { return !p.Active->Messages.empty(); }, "paused reply timeout");
         Check(p.Active->Messages.front() == "reply" && p.Passive->Messages.empty(), "paused directions");
         p.Passive->Resume();
+        Check(p.Passive->Messages.empty(), "passive resume ran outside Update");
         net.Wait([&] { return p.Passive->Messages.size() >= expected.size(); }, "ordered drain timeout");
         Check(p.Passive->Messages == expected, "missing or reordered reliable messages");
     }

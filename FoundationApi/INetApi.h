@@ -32,6 +32,10 @@ namespace Foundation {
     public:
         virtual ~IPipe() {}
 
+        // Native INetApi TCP and UDP: owner thread only, idempotent. Pause
+        // gates OnReceive only. Resume never calls user code. Buffered input
+        // becomes eligible for normal Update dispatch, without new traffic.
+        // A terminal event while paused discards undelivered input.
         virtual void Pause() = 0;
         virtual void Resume() = 0;
         virtual void Close() = 0;
@@ -133,12 +137,9 @@ namespace Foundation {
         ITcpSession& operator=(const ITcpSession&) = delete;
         ITcpSession(ITcpSession&&) = delete;
         ITcpSession& operator=(ITcpSession&&) = delete;
-        /*
-        * 收到消息时回调(前提是没有Pause)
-        * content 收到的数据地址
-        * size 数据总长度
-        * return int : 逻辑层处理了多少数据 就return多少, 解决逻辑层面拼包带来的内存操作开销, 逻辑层无需再拼包
-        */
+        // 原生 TCP 按字节顺序交付，content 只在本次回调中有效。返回已消费
+        // 字节数，回调内 Pause 仍扣除这部分。返回 0 保留半包，等待新字节，
+        // 反复 Resume 不会重试。越界或抛异常会关闭连接，异常由 Update 传出。
         virtual int OnReceive(const void* const content, const int size) = 0;
 
         void OnTcpSessionEvent(const eTcpSessionEvent ev) {
@@ -249,6 +250,9 @@ namespace Foundation {
 
         __forceinline void Close() const { if (this && _Pipe) { _Pipe->Close(); } }
         __forceinline void Send(const void* context, const int size, bool immediately = true) const { if (this && _Pipe) { _Pipe->Send(context, size, immediately); } }
+        // Native TCP, owner thread only. Pausing leaves bounded reads, sends
+        // and lifecycle events enabled. Resume schedules eligible buffered
+        // bytes for Update under its normal time budget, never inline.
         __forceinline void Pause() { if (this && _Pipe) { _Pipe->Pause(); } }
         __forceinline void Resume() { if (this && _Pipe) { _Pipe->Resume(); } }
 
@@ -415,10 +419,9 @@ namespace Foundation {
             return _Pipe && _Pipe->Send(ip, port, data, size);
         }
         void Close() const { if (_Pipe) _Pipe->Close(); }
-        // Pause only OnReceive. Sending and bounded buffering continue.
-        // Resume delivers the current datagram snapshot synchronously on
-        // the owner thread. The reentrancy and lifetime rules below for
-        // IReliableUdper also apply to ordinary UDP.
+        // Owner thread only. Pause gates OnReceive, not sends, bounded
+        // buffering or OnClosed. Resume invokes no callbacks. Update polls
+        // queued datagrams in order, up to 16 per turn within its time budget.
         void Pause() { if (_Pipe) _Pipe->Pause(); }
         void Resume() { if (_Pipe) _Pipe->Resume(); }
         UInt16 LocalPort() const { return _Pipe ? _Pipe->LocalPort() : 0; }
@@ -449,13 +452,11 @@ namespace Foundation {
             return _Pipe && _Pipe->Send(data, size);
         }
         void Close() const { if (_Pipe) _Pipe->Close(); }
-        // Pause only OnReceive. Sends, ordered buffering, acknowledgments,
-        // retransmissions, heartbeats and disconnects continue.
-        // Resume delivers the published message snapshot on the owner thread
-        // without Update's batch or time limits. Reentrant requests from
-        // OnReceive on this instance run in the outer dispatch, never recursively.
-        // Pause, close, detach or an exception interrupts delivery. The current
-        // message is consumed even on throw. A callback may destroy this target.
+        // Owner thread only. Pause gates OnReceive only. Sends, ordered
+        // buffering, acknowledgments, retransmissions, heartbeats and
+        // lifecycle events continue. Resume invokes no callbacks. Update
+        // delivers queued messages in order, up to 16 per turn within its
+        // time budget. The current message is consumed even on throw.
         void Pause() { if (_Pipe) _Pipe->Pause(); }
         void Resume() { if (_Pipe) _Pipe->Resume(); }
         UInt16 LocalPort() const { return _Pipe ? _Pipe->LocalPort() : 0; }

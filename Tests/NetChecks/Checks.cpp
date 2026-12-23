@@ -12,6 +12,7 @@
 #endif
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <stdexcept>
 #include <thread>
 
@@ -120,7 +121,8 @@ public:
             return !net._Admitted.load() && !net._SendBlocks.load() && !net._SendBytes.load()
                 && net._ReadCredits.load() == Tcp::ReceiveSlots;
         }, "transport credits not recovered");
-        Check(net._Pipes.empty() && net._Servers.empty(), "logical objects leaked");
+        Check(net._Pipes.empty() && net._Servers.empty() && !net._Continue && !net._ContinueTail,
+              "logical objects or local continuations leaked");
     }
 };
 }
@@ -145,6 +147,7 @@ struct Session final : Foundation::ITcpSession {
     bool CloseOnConnected = false;
     Net* NestedUpdate = nullptr;
     bool SlowFirstReceive = false;
+    std::function<void()> Received;
     int Chunk = INT_MAX;
     Net* Reconnect = nullptr;
     UInt16 Port = 0;
@@ -187,6 +190,7 @@ struct Session final : Foundation::ITcpSession {
         }
         const int used = (std::min)(size, Chunk);
         T.Bytes.append(static_cast<const char*>(data), used);
+        if (Received) Received();
         if (CloseOnReceive) {
             Close();
             Close();
@@ -497,6 +501,130 @@ void VerifyContinuation(Net& net) {
     ClosePeer(peer);
 }
 
+// Drain actual receive events into the owner's buffer, independently of
+// socket fragmentation. No more input is needed to deliver a resumed stream.
+void BufferPaused(Net& net, Socket peer, const std::string& data) {
+    int remaining = static_cast<int>(data.size());
+    Check(send(peer, data.data(), remaining, 0) == remaining, "paused stream send");
+    while (remaining > 0) {
+        const auto event = Host::Take(net, EventKind::Received);
+        remaining -= event.Size;
+        Host::Deliver(net, event);
+    }
+    Check(!remaining, "unexpected paused stream data");
+}
+
+void VerifyStreamResume(Net& net) {
+    Trace a, b;
+    Session first(a), second(b);
+    const auto x = Connect(net, &first, false);
+    first.Pause();
+    first.Pause();
+    Host::Deliver(net, Host::Take(net, EventKind::Ready));
+    const auto y = Connect(net, &second);
+    second.Pause();
+    const std::string payload = "0123456789abcdefghijklmnopqrstuvwxyz";
+    BufferPaused(net, x, payload);
+    BufferPaused(net, y, "side");
+    net.EarlyUpdate(&runtime);
+    Check(a.Connected && b.Connected && !a.Receives && !b.Receives, "TCP pause suppressed lifecycle or delivered data");
+    first.Send("!", 1);
+    char byte = 0;
+    Check(recv(x, &byte, 1, 0) == 1 && byte == '!', "paused TCP send blocked");
+    first.Chunk = 1;
+    first.NestedUpdate = &net;
+    first.Received = [&] {
+        first.Pause();
+        if (a.Receives > 1) {
+            const int before = a.Receives;
+            first.Resume();
+            first.Resume();
+            Check(a.Receives == before, "recursive TCP resume");
+            if (a.Receives == 2) std::this_thread::sleep_for(5ms);
+        }
+    };
+    first.Resume();
+    first.Resume();
+    second.Resume();
+    second.Pause();
+    second.Resume();
+    Check(!a.Receives && !b.Receives, "synchronous TCP resume");
+    Wait([&] { net.EarlyUpdate(&runtime); return a.Receives && b.Receives; }, "resumed TCP peer starved");
+    Check(a.Bytes == "0" && b.Bytes == "side" && b.Receives == 1, "TCP pause inside callback or duplicate resume");
+    first.Resume();
+    Check(a.Bytes == "0", "TCP resume consumed pending bytes");
+    Check(!shutdown(x, EndWrite), "EOF on resumed stream");
+    Wait([&] { net.EarlyUpdate(&runtime); return a.Receives >= 2; }, "TCP resume missing");
+    Check(a.Bytes == "01" && !a.Closed, "TCP resume bypassed time budget or lost EOF ordering");
+    Wait([&] { net.EarlyUpdate(&runtime); return a.Closed; }, "TCP resumed EOF lost");
+    Check(a.Bytes == payload && a.Closed == 1, "TCP EOF passed buffered bytes");
+
+    second.Pause();
+    second.Chunk = 0;
+    second.Received = [&] { second.Pause(); second.Resume(); };
+    BufferPaused(net, y, "half");
+    second.Resume();
+    Wait([&] { net.EarlyUpdate(&runtime); return b.Receives == 2; }, "TCP half packet never inspected");
+    for (int i = 0; i < 8; ++i) {
+        second.Pause();
+        second.Resume();
+        net.EarlyUpdate(&runtime);
+    }
+    Check(b.Receives == 2 && b.Bytes == "side", "zero consumption spun without new input");
+    second.Chunk = INT_MAX;
+    Check(send(y, "tail", 4, 0) == 4, "complete half packet");
+    Wait([&] { net.EarlyUpdate(&runtime); return b.Bytes == "sidehalftail"; }, "retained half packet lost");
+    second.Pause();
+    BufferPaused(net, y, "discard");
+    Check(!shutdown(y, EndWrite), "paused EOF");
+    Host::Empty(net);
+    Check(b.Closed == 1 && b.Bytes == "sidehalftail" && !second._Pipe, "paused TCP EOF stalled or leaked data");
+    ClosePeer(x);
+    ClosePeer(y);
+}
+
+void VerifyQueuedTerminal(Net& net) {
+    for (int mode = 0; mode < 5; ++mode) {
+        Trace trace, sideTrace;
+        auto* session = new Session(trace);
+        Session side(sideTrace);
+        const Socket peer = Connect(net, session);
+        const Socket other = Connect(net, &side);
+        session->Pause();
+        side.Pause();
+        BufferPaused(net, peer, "abc");
+        BufferPaused(net, other, "ok");
+        session->Chunk = 1;
+        session->Resume();
+        side.Resume();
+        // Force EOF to be observed before either queued ID is serviced.
+        Check(!shutdown(peer, EndWrite), "deferred stream EOF");
+        if (mode == 0) session->Pause();
+        if (mode == 1) session->Close();
+        if (mode == 2) { delete session; session = nullptr; }
+        if (mode == 3) session->DeleteOnReceive = true;
+        if (mode == 4) session->Received = [] { throw std::runtime_error("stream receive"); };
+        Host::Deliver(net, Host::Take(net, EventKind::Closed));
+        bool caught = false;
+        Wait([&] {
+            try { net.EarlyUpdate(&runtime); }
+            catch (const std::runtime_error& e) {
+                Check(!caught && std::string(e.what()) == "stream receive", "unexpected TCP exception");
+                caught = true;
+            }
+            return sideTrace.Receives && (mode != 4 || trace.Closed);
+        }, "queued EOF blocked another connection");
+        if (mode == 3) session = nullptr;
+        Check(caught == (mode == 4), "TCP exception did not propagate from Update");
+        ClosePeer(other);
+        ClosePeer(peer);
+        Host::Empty(net);
+        Check(trace.Receives == int(mode >= 3) && trace.Closed == int(session != nullptr)
+              && sideTrace.Bytes == "ok" && sideTrace.Closed == 1, "stale or duplicate TCP delivery");
+        delete session;
+    }
+}
+
 void VerifyListen(Net& net) {
     Server server;
     Trace trace;
@@ -532,7 +660,12 @@ void VerifyRebind(Net& net) {
     Check(!listen(listener, 1), "listen for reconnect");
     session.Reconnect = &net;
     session.Port = port;
+    session.Pause();
+    BufferPaused(net, peer, "old");
+    session.Resume();
+    session.Pause();
     ClosePeer(peer);
+    Host::Deliver(net, Host::Take(net, EventKind::Closed));
     Wait([&] { net.EarlyUpdate(&runtime); return trace.Connected == 2; }, "reconnect in callback");
     peer = accept(listener, nullptr, nullptr);
     ClosePeer(listener);
@@ -659,6 +792,9 @@ int main() {
     VerifyListen(*net);
     VerifyEarlyEof(*net);
     VerifyContinuation(*net);
+    VerifyStreamResume(*net);
+    VerifyQueuedTerminal(*net);
+    std::puts("PASS paused TCP streams, bounded resume, half packets and EOF");
     std::puts("PASS queued accept + EOF before binding, callback reentry and deferred reads");
     VerifyRebind(*net);
     VerifyPending(*net);

@@ -263,7 +263,7 @@ namespace {
                 // The old host is gone or replaced, but our message survives.
                 CHECK(_Pipe && !Send("127.0.0.1", LocalPort(), "x", 1));
                 CHECK(size == 4 && std::string(static_cast<const char*>(data), size) == "stop");
-                if (Throw) throw std::runtime_error("stop during resume");
+                if (Throw) throw std::runtime_error("stop during update");
             }
             void OnClosed() override { Fail("terminal after owner teardown", __LINE__); }
         };
@@ -283,10 +283,12 @@ namespace {
             CHECK(source.Send("127.0.0.1", port, "stop", 4));
             const auto end = std::chrono::steady_clock::now() + 5s;
             bool caught = false;
+            receiver.Resume();
+            receiver.Resume();
+            CHECK(!receiver.Calls && receiver.Host && receiver.Host->Api());
             while (!receiver.Calls) {
                 CHECK(std::chrono::steady_clock::now() < end);
-                try { receiver.Resume(); } catch (const std::runtime_error&) { caught = true; }
-                if (!receiver.Calls) receiver.Pause();
+                try { receiver.Host->Update(); } catch (const std::runtime_error&) { caught = true; }
                 std::this_thread::yield();
             }
             CHECK(caught == throwing && receiver.Calls == 1 && !receiver._Pipe);

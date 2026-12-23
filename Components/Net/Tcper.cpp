@@ -60,6 +60,16 @@ namespace Foundation {
         if (immediately) Flush();
     }
 
+    void Tcper::Pause() {
+        if (_Owner.OnOwner()) _Paused = true;
+    }
+
+    void Tcper::Resume() {
+        if (!_Owner.OnOwner() || !_Paused || !_Owner._Running || _Closing) return;
+        _Paused = false;
+        if (_Readable) _Owner.QueueRead(*this);
+    }
+
     void Tcper::Close() {
         if (!_Owner.OnOwner() || _Closing) return;
         _Closing = true; // Before returning to any user code, including OnReceive.

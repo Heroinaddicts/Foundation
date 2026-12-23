@@ -19,7 +19,7 @@ namespace Foundation {
         // Dispatch asynchronous events on the caller. Nested updates are ignored.
         void Update();
         // Silent shutdown. Inside a callback, reclamation waits for the
-        // outer Update or UDP Resume dispatch to unwind.
+        // outer Update to unwind.
         void Close();
 
     private:

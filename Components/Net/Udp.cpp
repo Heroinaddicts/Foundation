@@ -107,27 +107,7 @@ namespace Foundation::Udp {
     }
 
     void Pipe::Resume() {
-        auto& state = Port.Owner;
-        auto& net = state.Owner;
-        if (!net.OnOwner() || !net._Running || Closing) return;
-        const unsigned snapshot = InCount.load();
-        Paused = false;
-        if (!snapshot || (!Raw && !(Session && Connected))) return;
-        if (NextResume || state.ResumeTail == this) {
-            // A different callback may have paused this snapshot midway.
-            // Revisit only its remainder, even if new data has arrived.
-            if (ResumeCount) state.RevisitResumes = true;
-            return;
-        }
-        ResumeCount = snapshot;
-        if (state.ResumeTail) state.ResumeTail->NextResume = this;
-        else state.ResumeHead = this;
-        state.ResumeTail = this;
-        if (state.Delivering) return;
-        // An external Resume needs the same lifetime protection as Update.
-        // Neither the binding nor this pipe need exist after dispatch.
-        if (net._Dispatching) state.Deliver();
-        else net.UpdateNetwork(&state);
+        if (Port.Owner.Owner.OnOwner()) Paused = false;
     }
 
     UInt16 Pipe::LocalPort() const { return ntohs(Port.Address.sin_port); }
@@ -285,7 +265,7 @@ namespace Foundation::Udp {
         // Acquire Ready before consuming the first receive. A completed
         // handshake can race this pump. Leave its first message for next time.
         if (!pipe.Paused && !pipe.Closing && pipe.InCount && (pipe.Raw || (pipe.Session && pipe.Connected)))
-            Deliver(&pipe, deadline);
+            DeliverMessages(pipe, deadline);
         if (!Owner._Running) return;
         if (!finished || (!pipe.Closing && !pipe.Paused && pipe.InCount)) return;
         auto* raw = pipe.Raw;
@@ -300,12 +280,11 @@ namespace Foundation::Udp {
         }
     }
 
-    void State::DeliverMessages(Pipe& pipe, unsigned count, UInt64 deadline) {
-        for (unsigned n = 0; n < count && !pipe.Closing && !pipe.Paused && pipe.InCount; ++n) {
+    void State::DeliverMessages(Pipe& pipe, UInt64 deadline) {
+        for (unsigned n = 0; n < DispatchBatch && !pipe.Closing && !pipe.Paused && pipe.InCount; ++n) {
             Message* block = nullptr;
             if (!pipe.In.Pull(block)) break;
             --pipe.InCount;
-            if (!deadline) --pipe.ResumeCount;
             try {
                 if (pipe.Raw) pipe.Raw->OnReceive(Ip(block->Address), ntohs(block->Address.sin_port),
                                                   block->Data(), block->Size);
@@ -317,38 +296,8 @@ namespace Foundation::Udp {
             Message::Free(Receiving, block);
             if (!Owner._Running) return;
             if (!n) Owner.Wake();
-            if (deadline && (pipe.ResumeCount || FoundationUtils::SafeSystem::Time::GetMicroSecond() >= deadline))
-                break;
+            if (FoundationUtils::SafeSystem::Time::GetMicroSecond() >= deadline) break;
         }
-    }
-
-    void State::Deliver(Pipe* poll, UInt64 deadline) {
-        // Only regular polling has a deadline. Reentrant Resume calls enqueue
-        // one snapshot per pipe and cannot recurse into OnReceive.
-        Delivering = true;
-        try {
-            if (poll) DeliverMessages(*poll, DispatchBatch, deadline);
-            do {
-                RevisitResumes = false;
-                for (auto* p = ResumeHead; p && Owner._Running; p = p->NextResume)
-                    DeliverMessages(*p, p->ResumeCount, 0);
-            } while (RevisitResumes && Owner._Running);
-        } catch (...) {
-            EndDelivery();
-            throw;
-        }
-        EndDelivery();
-    }
-
-    void State::EndDelivery() {
-        while (ResumeHead) {
-            auto* p = ResumeHead;
-            ResumeHead = p->NextResume;
-            p->NextResume = nullptr;
-            p->ResumeCount = 0;
-        }
-        ResumeTail = nullptr;
-        Delivering = false;
     }
 
     void State::Dispatch(UInt64 deadline) {
