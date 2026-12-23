@@ -121,7 +121,8 @@ namespace Foundation {
         // The whole group is accepted or rejected atomically. Concurrent runs
         // the tasks in parallel; Serialized preserves their insertion order
         // under options._SerialKey. Individual callbacks run first, followed
-        // by the all-completed callback, through FoundationApi::Update().
+        // by the all-completed callback, through the owning FoundationApi
+        // or StandaloneTask instance's Update().
         //
         // After a successful Start(), this group is runtime-owned and is
         // automatically destroyed after its all-completed phase. The caller
@@ -133,7 +134,7 @@ namespace Foundation {
     public:
         virtual ~ITaskApi() {}
 
-        // Owner 只代表完成回调的有效期，不拥有调用方对象。调用方必须在 Release 前注销。
+        // Owner 只代表完成回调的有效期，不拥有调用方对象。调用方在 Release 或 Close 前注销。
         virtual UInt64 RegisterTaskOwner() = 0;
         // 非阻塞：拒绝该 Owner 的新任务，请求取消已有任务，并抑制后续完成回调。
         virtual void UnregisterTaskOwner(UInt64 ownerId) = 0;
@@ -146,14 +147,14 @@ namespace Foundation {
         virtual bool CancelTask(UInt64 taskId) = 0;
 
         // Returns a one-shot group owned by the Task runtime. An unstarted
-        // group is reclaimed automatically when Foundation is released.
+        // group is reclaimed automatically when the task runtime is closed.
         // This default keeps source compatibility with lightweight test
         // implementations that only provide single-Task behavior.
         virtual ITaskGroup* CreateTaskGroup() {
             return nullptr;
         }
 
-        // 与 FoundationApi::Update() 在同一线程调用。预算只限制一轮完成回调
+        // 与所属实例的 Update() 在同一线程调用。预算只限制一轮完成回调
         // 派发，不中断正在执行的单个回调，也不改变后台任务的并发规则。
         virtual UInt64 GetCompletionBudgetMicroseconds() const {
             return 1000;

@@ -58,6 +58,9 @@ namespace Foundation {
         fTask _Task;
         fTaskCompleted _TaskCompleted;
         TaskGroup* _TaskGroup = nullptr;
+        // Intrusive FIFO under TaskManager's mutex. Publishing an accepted
+        // task's completion must not require a second allocation.
+        TaskInfo* _NextCompleted = nullptr;
         std::atomic_bool _CancellationRequested = false;
         bool _Succeeded = false;
         TaskCompletion _Completion;

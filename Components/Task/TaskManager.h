@@ -31,6 +31,15 @@ namespace Foundation {
 
     private:
         friend class TaskGroup;
+        friend class StandaloneTask;
+
+        // Both entry points share the scheduler. Only the owner drives its
+        // lifecycle. A callback can request shutdown before dispatch unwinds.
+        bool Prepare(FoundationApi* foundation);
+        bool StartWorkers();
+        void DispatchCompletions();
+        void BeginShutdown(bool silent);
+        void FinishShutdown();
 
         void Run(int threadIndex, void* context) override;
         bool HasPendingTaskLocked(int threadIndex) const;
@@ -51,7 +60,8 @@ namespace Foundation {
         std::condition_variable _WakeCondition;
         std::deque<TaskInfo*> _ConcurrentTasks;
         std::vector<std::deque<TaskInfo*>> _SerializedTasks;
-        std::deque<TaskInfo*> _CompletedTasks;
+        TaskInfo* _FirstCompleted = nullptr;
+        TaskInfo* _LastCompleted = nullptr;
         std::deque<TaskGroup*> _CompletedTaskGroups;
         std::unordered_map<UInt64, TaskInfo*> _Tasks;
         std::unordered_set<TaskGroup*> _TaskGroups;
@@ -60,8 +70,9 @@ namespace Foundation {
         UInt64 _NextOwnerId = 1;
         int _WorkerCount = 0;
         bool _AcceptingTasks = false;
+        bool _SilentShutdown = false;
         FoundationApi* _Foundation = nullptr;
-        // Only the Foundation Update thread reads or changes this budget.
+        // Only the Update thread reads or changes this budget.
         UInt64 _CompletionBudgetMicroseconds = 1000;
     };
 }

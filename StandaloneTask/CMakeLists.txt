@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.21)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(FoundationStandaloneTask LANGUAGES CXX)
+    include(CTest)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/StandaloneTask.cmake")
+if(BUILD_TESTING AND CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(StandaloneTaskStartup Tests/Startup.cpp)
+    target_link_libraries(StandaloneTaskStartup PRIVATE Foundation::StandaloneTask)
+    add_test(NAME StandaloneTaskStartup COMMAND StandaloneTaskStartup)
+    set_tests_properties(StandaloneTaskStartup PROPERTIES TIMEOUT 15)
+
+    include("../StandaloneNet/StandaloneNet.cmake")
+    # Read-only fixtures kept in the isolated build directory.
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/first.bin" CONTENT "first")
+    string(ASCII 1 13 10 26 bytes)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/second.bin" CONTENT "${bytes}")
+    add_executable(StandaloneTaskChecks Tests/Checks.cpp)
+    target_link_libraries(StandaloneTaskChecks PRIVATE Foundation::StandaloneTask Foundation::StandaloneNet)
+    add_test(NAME StandaloneTaskChecks COMMAND StandaloneTaskChecks)
+    set_tests_properties(StandaloneTaskChecks PROPERTIES TIMEOUT 60)
+endif()

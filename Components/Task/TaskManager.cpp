@@ -73,8 +73,12 @@ namespace Foundation {
     }
 
     bool TaskManager::Initialize(FoundationApi* const foundation) {
+        return foundation && Prepare(foundation);
+    }
+
+    bool TaskManager::Prepare(FoundationApi* const foundation) {
         std::lock_guard<std::mutex> lock(_Mutex);
-        if (!foundation || _Foundation || RunningThreadCount() != 0) {
+        if (_WorkerCount != 0 || RunningThreadCount() != 0) {
             return false;
         }
 
@@ -87,7 +91,7 @@ namespace Foundation {
             _SerializedTasks.clear();
             _SerializedTasks.resize(static_cast<std::size_t>(_WorkerCount));
             _ConcurrentTasks.clear();
-            _CompletedTasks.clear();
+            _FirstCompleted = _LastCompleted = nullptr;
             _CompletedTaskGroups.clear();
             _Tasks.clear();
             _TaskGroups.clear();
@@ -102,14 +106,19 @@ namespace Foundation {
         _NextTaskId = 1;
         _NextOwnerId = 1;
         _AcceptingTasks = false;
+        _SilentShutdown = false;
         _CompletionBudgetMicroseconds = 1000;
         return true;
     }
 
     bool TaskManager::Launch(FoundationApi* const foundation) {
+        return foundation && foundation == _Foundation && StartWorkers();
+    }
+
+    bool TaskManager::StartWorkers() {
         {
             std::lock_guard<std::mutex> lock(_Mutex);
-            if (foundation != _Foundation || _AcceptingTasks || RunningThreadCount() != 0) {
+            if (_WorkerCount <= 0 || _AcceptingTasks || RunningThreadCount() != 0) {
                 return false;
             }
         }
@@ -124,23 +133,28 @@ namespace Foundation {
     }
 
     void TaskManager::Release(FoundationApi* const foundation) {
+        BeginShutdown(false);
+        FinishShutdown();
+    }
+
+    void TaskManager::BeginShutdown(const bool silent) {
         {
             std::lock_guard<std::mutex> lock(_Mutex);
             _AcceptingTasks = false;
+            _SilentShutdown = silent;
             CancelAllTasksLocked();
             // Change the wait predicate under the same mutex as Run(). A
             // worker must not miss shutdown between checking it and sleeping.
             RequestStop();
         }
         _WakeCondition.notify_all();
+    }
+
+    void TaskManager::FinishShutdown() {
         Wait();
 
-        std::deque<TaskInfo*> completedTasks;
-        std::deque<TaskGroup*> completedTaskGroups;
         {
             std::lock_guard<std::mutex> lock(_Mutex);
-            completedTasks.swap(_CompletedTasks);
-            completedTaskGroups.swap(_CompletedTaskGroups);
             _ConcurrentTasks.clear();
             for (std::deque<TaskInfo*>& tasks : _SerializedTasks) {
                 tasks.clear();
@@ -152,22 +166,24 @@ namespace Foundation {
             _Foundation = nullptr;
         }
 
-        for (TaskInfo* const task : completedTasks) {
-            CompleteTask(task, task && task->_OwnerId == FoundationTaskOwnerId);
+        // Workers have joined and submissions are closed. Drain in place so
+        // shutdown needs no allocation. User code and destructors run unlocked.
+        while (_FirstCompleted) {
+            TaskInfo* const task = _FirstCompleted;
+            _FirstCompleted = task->_NextCompleted;
+            CompleteTask(task, !_SilentShutdown && task->_OwnerId == FoundationTaskOwnerId);
         }
-        for (TaskGroup* const group : completedTaskGroups) {
-            if (group) {
-                group->CompleteEmpty(group->_OwnerId == FoundationTaskOwnerId);
-            }
+        _LastCompleted = nullptr;
+        while (!_CompletedTaskGroups.empty()) {
+            TaskGroup* const group = _CompletedTaskGroups.front();
+            _CompletedTaskGroups.pop_front();
+            group->CompleteEmpty(!_SilentShutdown && group->_OwnerId == FoundationTaskOwnerId);
         }
 
-        std::vector<TaskGroup*> abandonedGroups;
-        {
-            std::lock_guard<std::mutex> lock(_Mutex);
-            abandonedGroups.assign(_TaskGroups.begin(), _TaskGroups.end());
-            _TaskGroups.clear();
-        }
-        for (TaskGroup* const group : abandonedGroups) {
+        while (!_TaskGroups.empty()) {
+            const auto it = _TaskGroups.begin();
+            TaskGroup* const group = *it;
+            _TaskGroups.erase(it);
             delete group;
         }
     }
@@ -177,10 +193,10 @@ namespace Foundation {
     }
 
     void TaskManager::Update(FoundationApi* const foundation) {
-        if (foundation != _Foundation) {
-            return;
-        }
+        if (foundation && foundation == _Foundation) DispatchCompletions();
+    }
 
+    void TaskManager::DispatchCompletions() {
         const UInt64 beginTick = FoundationUtils::SafeSystem::Time::GetMicroSecond();
         while (true) {
             TaskInfo* task = nullptr;
@@ -188,13 +204,13 @@ namespace Foundation {
             bool invokeCallback = false;
             {
                 std::lock_guard<std::mutex> lock(_Mutex);
-                if (!_CompletedTasks.empty()) {
-                    task = _CompletedTasks.front();
-                    _CompletedTasks.pop_front();
-                    if (task) {
-                        _Tasks.erase(task->_TaskId);
-                        invokeCallback = IsOwnerActiveLocked(task->_OwnerId);
-                    }
+                if (!_AcceptingTasks) break;
+                if (_FirstCompleted) {
+                    task = _FirstCompleted;
+                    _FirstCompleted = task->_NextCompleted;
+                    if (!_FirstCompleted) _LastCompleted = nullptr;
+                    _Tasks.erase(task->_TaskId);
+                    invokeCallback = IsOwnerActiveLocked(task->_OwnerId);
                 }
                 else if (!_CompletedTaskGroups.empty()) {
                     completedGroup = _CompletedTaskGroups.front();
@@ -408,19 +424,11 @@ namespace Foundation {
                 }
             }
 
-            bool completionQueued = false;
             {
                 std::lock_guard<std::mutex> lock(_Mutex);
-                try {
-                    _CompletedTasks.push_back(task);
-                    completionQueued = true;
-                }
-                catch (...) {
-                    _Tasks.erase(task->_TaskId);
-                }
-            }
-            if (!completionQueued) {
-                CompleteTask(task, false);
+                if (_LastCompleted) _LastCompleted->_NextCompleted = task;
+                else _FirstCompleted = task;
+                _LastCompleted = task;
             }
         }
     }
@@ -603,7 +611,7 @@ namespace Foundation {
             _TaskGroups.erase(group);
             // The last item callback can unregister its owner. Claim the
             // separate group notification only now, then run it outside the lock.
-            notify = invokeCallback && IsOwnerActiveLocked(group->_OwnerId);
+            notify = invokeCallback && !_SilentShutdown && IsOwnerActiveLocked(group->_OwnerId);
         }
         if (notify && callback) {
             try {

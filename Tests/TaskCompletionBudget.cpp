@@ -153,6 +153,32 @@ void CheckShutdown(Foundation::TaskManager& tasks, TestFoundation& foundation) {
     }
 }
 
+// Complete Foundation services use the reserved owner to finish cleanup on
+// Release. StandaloneTask's silent Close must not change that contract.
+void CheckInternalRelease(Foundation::TaskManager& tasks, TestFoundation& foundation) {
+    const auto thread = std::this_thread::get_id();
+    int items = 0, groups = 0, external = 0;
+    bool invalid = false;
+    const auto owner = tasks.RegisterTaskOwner();
+    const auto work = [](Int64&, Foundation::ITaskContext&) { return true; };
+    auto* group = tasks.CreateTaskGroup();
+    Check(owner != Foundation::InvalidTaskOwnerId && group, "Release setup failed");
+    Check(tasks.SubmitTask({owner}, work, [&](const auto&, bool, const auto&) {
+        ++external;
+    }).Accepted(), "Release task rejected");
+    Check(group->AddTask(work, [&](const auto&, bool, const auto&) {
+        ++items;
+        invalid |= std::this_thread::get_id() != thread;
+    }), "Internal release task rejected");
+    Check(group->SetTasksAllCompletedCallback([&](bool, int succeeded, int failed) {
+        ++groups;
+        invalid |= std::this_thread::get_id() != thread || items != 1 || succeeded + failed != 1;
+    }), "Internal release callback rejected");
+    Check(group->Start({Foundation::FoundationTaskOwnerId}).Accepted(), "Internal group rejected");
+    tasks.Release(&foundation);
+    Check(!invalid && items == 1 && groups == 1 && external == 0, "Release callback policy changed");
+}
+
 int RunChecks() {
     TestFoundation foundation;
     Foundation::TaskManager tasks;
@@ -218,7 +244,7 @@ int RunChecks() {
         tasks.UnregisterTaskOwner(options._OwnerId);
         CheckGroupOwner(tasks, foundation);
         CheckSerialAffinity(tasks, foundation, serialTrace);
-        tasks.Release(&foundation);
+        CheckInternalRelease(tasks, foundation);
         CheckShutdown(tasks, foundation);
         std::cout << "Task budgets, Update dispatch, same-key affinity/order and 64 shutdown cycles passed\n";
         return 0;
