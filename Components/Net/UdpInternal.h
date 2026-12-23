@@ -26,9 +26,18 @@ namespace Foundation::Udp {
         sockaddr_in Address;
         int Size;
         char* Data() { return reinterpret_cast<char*>(this + 1); }
+        static unsigned Charge(int size) { return unsigned(sizeof(Message)) + size; }
+        static bool Reserve(std::atomic<unsigned>& budget, int size, unsigned limit);
         static Message* Allocate(std::atomic<unsigned>& budget, int size, const sockaddr_in& address,
                                  unsigned limit = MaxBytes);
         static void Free(std::atomic<unsigned>& budget, Message* message);
+    };
+
+    // The endpoint mode selects the member. Only raw datagrams carry their
+    // own address and payload. A reliable event gives the next length in Recv.
+    union Received {
+        Message* Datagram;
+        int Size;
     };
 
     // The update thread exclusively owns the callback pointers below. The
@@ -47,7 +56,8 @@ namespace Foundation::Udp {
 
         std::atomic<bool> Closing{false}, Ready{false}, Finished{false};
         Queue<Message*, 256> Out;
-        Queue<Message*, 256> In;
+        FoundationUtils::XBuffer Recv{0, 4096};
+        Queue<Received, 256> In;
         std::atomic<unsigned> InCount{0};
 
         Pipe(Endpoint& ep, const sockaddr_in& addr, Id listener,
@@ -62,7 +72,7 @@ namespace Foundation::Udp {
         bool Send(const std::string& ip, UInt16 port, const void* data, int size) override;
         bool Send(const void* data, int size) override;
         bool Enqueue(const sockaddr_in& to, const void* data, int size);
-        Message* AllocateReceive(int size, const sockaddr_in& from);
+        unsigned ReceiveLimit() const;
         bool Offer(const sockaddr_in& from, const void* data, int size);
         UInt16 LocalPort() const override;
         std::string RemoteIp() const override;

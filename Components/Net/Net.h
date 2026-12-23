@@ -72,9 +72,6 @@ namespace Foundation {
         void Dispatch(const Event& event);
         void Ready(const Event& event);
         void Terminal(Id key);
-        bool ReadQueued(const Tcper& pipe) const;
-        void QueueRead(Tcper& pipe);
-        void ContinueRead();
         void Consume(Tcper& pipe);
         bool QueueSend(Id key, Tcp::SendBlock* block);
         std::unordered_map<Id, Tcper*> _Pipes;
@@ -84,13 +81,11 @@ namespace Foundation {
         std::thread::id _OwnerThread{};
         bool _Dispatching = false;
         bool _DeleteAfterDispatch = false;
-        // Owner-only FIFO of connection IDs. Each pipe supplies one link.
-        Id _Continue = 0, _ContinueTail = 0;
-        bool _EventFirst = false;
         UInt64 _Deadline = 0;
 
-        // One producer in each direction. No locking or waiting for the
-        // opposite thread to consume data, including during shutdown.
+        // The owner submits requests. Both the worker and the owner publish
+        // events, serialized by the queue's producer lock. Only Update reads.
+        void Publish(Event event);
         FoundationUtils::SafeQueue::SpscQueue<Request, Tcp::QueueSize, 0> _Requests;
         FoundationUtils::SafeQueue::SpscQueue<Event, Tcp::QueueSize, 0> _Events;
 #if defined(_WIN32)
@@ -106,22 +101,20 @@ namespace Foundation {
         std::atomic<unsigned> _ReadCredits{Tcp::ReceiveSlots};
         std::atomic<unsigned> _SendBlocks{0};
         std::atomic<int> _SendBytes{0};
-        // Return data blocks to their original producer. Caches are bounded
-        // and optional: saturation only costs an allocation on the next I/O.
+        // Recycle completed sends to their original producer.
         FoundationUtils::SafeQueue::SpscQueue<Tcp::SendBlock*, 256, 0> _SpareSends;
-        FoundationUtils::SafeQueue::SpscQueue<Tcp::ReceiveBlock*, 256, 0> _SpareReads;
 
         bool StartIo();
         void StopIo();
         void Wake();
         Id Admit();
-        void FreeRead(Tcp::ReceiveBlock* block);
+        char* BeginRead(Transport& transport);
+        void EndRead(Transport& transport, int size);
         void FreeSend(Tcp::SendBlock* block);
 
-        // Network thread: only this thread dereferences live transports.
+        // Only the network thread touches sockets and the transport table.
         void Run(int, void*) override;
         void Handle(Request request);
-        void Publish(Event event);
 #if defined(_WIN32)
         bool Associate(SOCKET socket, Id key);
         void Complete(Transport& transport, Tcp::Operation op, DWORD error, DWORD bytes);

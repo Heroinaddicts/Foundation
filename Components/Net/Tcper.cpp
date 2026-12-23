@@ -4,12 +4,13 @@
 namespace Foundation {
     using namespace Tcp;
 
-    Tcper::Tcper(Net& owner, Id key, int size, bool active)
-        : _Owner(owner), _Key(key), _Active(active), _Recv(size, (std::max)(size, ReadSize)) {}
+    Tcper::Tcper(Net& owner, Id key, bool active)
+        : _Owner(owner), _Key(key), _Active(active) {}
 
     Tcper::~Tcper() {
         Unbind();
         delete _Batch;
+        delete _Eof;
     }
 
     void Tcper::Bind(ITcpSession* session) {
@@ -52,10 +53,11 @@ namespace Foundation {
             if (!_Batch && (size > ReadSize || !_Owner._SpareSends.Pull(_Batch))) {
                 _Batch = new (std::nothrow) SendBlock((std::max)(size, 1024));
             }
-            if (!_Batch || !_Batch->Bytes.TryWrite(data, size, __FILE__, __LINE__)) {
+            if (!_Batch) {
                 Close();
                 return;
             }
+            _Batch->Bytes.Write(data, size, __FILE__, __LINE__);
         }
         if (immediately) Flush();
     }
@@ -67,7 +69,13 @@ namespace Foundation {
     void Tcper::Resume() {
         if (!_Owner.OnOwner() || !_Paused || !_Owner._Running || _Closing) return;
         _Paused = false;
-        if (_Readable) _Owner.QueueRead(*this);
+        if (_Readable) QueueRead();
+    }
+
+    void Tcper::QueueRead() {
+        if (_ReadQueued) return;
+        _ReadQueued = true;
+        _Owner.Publish({EventKind::Received, _Key});
     }
 
     void Tcper::Close() {
@@ -102,11 +110,5 @@ namespace Foundation {
             if (_SpareSends.TryPush(block)) return;
         }
         delete block;
-    }
-
-    void Net::FreeRead(ReceiveBlock* block) {
-        const bool owner = OnOwner();
-        if (!owner || !_SpareReads.TryPush(block)) delete block;
-        if (_ReadCredits.fetch_add(1) == 0 && owner) Wake();
     }
 }

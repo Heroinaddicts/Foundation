@@ -42,6 +42,7 @@ namespace Foundation {
 
         // Admission lasts through consumption of Retire. A live slot can have
         // at most Open, Close, Retire requests and Ready, Closed events.
+        // Only after Ready is consumed can one continuation use its slot.
         constexpr unsigned MaxSockets = 4096;
         constexpr unsigned QueueSize = 16384;
         constexpr unsigned ReceiveSlots = QueueSize - 2 * MaxSockets;
@@ -58,9 +59,6 @@ namespace Foundation {
             SendBlock* Next = nullptr;
             int Charge = 0;
             explicit SendBlock(int size) : Bytes(size, 4096) {}
-        };
-        struct ReceiveBlock {
-            char Data[ReadSize];
         };
 
         enum class Operation { Connect, Accept, Receive, Send };
@@ -98,19 +96,20 @@ namespace Foundation {
         };
 #endif
 
-        // Worker-owned after the Open request. No session or server pointer.
+        // The worker owns the transport until Closed transfers it to the owner.
+        // Ready lends immutable address information and the consumer end of Recv.
         struct Transport {
             const Id Key;
             SocketHandle Socket;
             sockaddr_in Address{};
             Id Listener = 0;
             const int InitialSize;
+            XBuffer Recv;
 #if defined(_WIN32)
             Io Input;
             Io Output{Operation::Send};
             SOCKET Incoming = INVALID_SOCKET;
             char Addresses[2 * (sizeof(sockaddr_in) + 16)]{};
-            ReceiveBlock* Reading = nullptr;
             unsigned Pending = 0;
 #else
             Operation Mode;
@@ -125,6 +124,7 @@ namespace Foundation {
 
             Transport(Id id, SocketHandle socket, int size, Operation op)
                 : Key(id), Socket(socket), InitialSize(size),
+                  Recv(op == Operation::Accept ? 0 : (std::max)(size, ReadSize), ReadSize),
 #if defined(_WIN32)
                   Input(op) {}
 #else
@@ -146,10 +146,8 @@ namespace Foundation {
         struct Event {
             EventKind Kind;
             Id Key;
-            Id Listener = 0;
-            sockaddr_in Address{};
-            ReceiveBlock* Block = nullptr;
-            int Size = 0;
+            int Size = 0; // Received publishes a byte count. Zero continues an earlier read.
+            Transport* Peer = nullptr; // Ready borrows, Closed transfers ownership.
         };
     }
 }

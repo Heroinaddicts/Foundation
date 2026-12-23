@@ -87,15 +87,13 @@ namespace Foundation {
         }
         _Servers.clear();
         Event event{};
-        while (_Events.Pull(event)) delete event.Block;
+        while (_Events.Pull(event)) {
+            if (event.Kind == EventKind::Closed) delete event.Peer;
+        }
         SendBlock* send = nullptr;
         while (_SpareSends.Pull(send)) delete send;
-        ReceiveBlock* recv = nullptr;
-        while (_SpareReads.Pull(recv)) delete recv;
         _ReadCredits = ReceiveSlots;
         _Admitted = 0;
-        _Continue = _ContinueTail = 0;
-        _EventFirst = false;
         _WakePending = false;
         StopIo();
         _OwnerThread = {};
@@ -122,7 +120,7 @@ namespace Foundation {
     }
 
     void Net::Publish(Event event) {
-        // Two lifecycle records per socket, plus one credit per posted receive.
+        // Ready or one resume, plus Closed per socket and credited reads.
         if (!_Events.TryPush(event)) std::terminate();
     }
 
@@ -140,7 +138,7 @@ namespace Foundation {
         Transport* transport = nullptr;
         if (socket != InvalidSocket && !bind(socket, reinterpret_cast<sockaddr*>(&local), sizeof(local))) {
             try {
-                pipe = new Tcper(*this, key, size, true);
+                pipe = new Tcper(*this, key, true);
                 transport = new Transport(key, socket, size, Operation::Connect);
                 transport->Address = remote;
                 _Pipes.emplace(key, pipe);
@@ -195,19 +193,20 @@ namespace Foundation {
     }
 
     void Net::Ready(const Event& event) {
+        auto& peer = *event.Peer;
         char ip[INET_ADDRSTRLEN]{};
-        inet_ntop(AF_INET, &event.Address.sin_addr, ip, sizeof(ip));
-        const UInt16 port = ntohs(event.Address.sin_port);
+        inet_ntop(AF_INET, &peer.Address.sin_addr, ip, sizeof(ip));
+        const UInt16 port = ntohs(peer.Address.sin_port);
         Tcper* pipe = nullptr;
-        if (event.Listener) {
-            const auto listener = _Servers.find(event.Listener);
+        if (peer.Listener) {
+            const auto listener = _Servers.find(peer.Listener);
             ITcpServer* server = listener == _Servers.end() ? nullptr : listener->second->_Server;
             if (!server) {
                 Control({RequestKind::Close, event.Key});
                 return;
             }
             try {
-                pipe = new Tcper(*this, event.Key, event.Size, false);
+                pipe = new Tcper(*this, event.Key, false);
                 pipe->_RemoteIP = ip;
                 _Pipes.emplace(event.Key, pipe);
             } catch (...) {
@@ -235,6 +234,7 @@ namespace Foundation {
             pipe = entry->second;
             pipe->_RemoteIP = ip;
         }
+        pipe->_Recv = &peer.Recv;
         pipe->_RemotePort = port;
         pipe->_Connected = true;
         ITcpSession::DispatchTcpSessionEvent(pipe->_Dispatch, eTcpSessionEvent::Connected);
@@ -264,52 +264,33 @@ namespace Foundation {
         }
     }
 
-    bool Net::ReadQueued(const Tcper& pipe) const {
-        return pipe._NextRead || _ContinueTail == pipe._Key;
-    }
-
-    void Net::QueueRead(Tcper& pipe) {
-        if (ReadQueued(pipe)) return;
-        if (_ContinueTail) _Pipes.at(_ContinueTail)->_NextRead = pipe._Key;
-        else _Continue = pipe._Key;
-        _ContinueTail = pipe._Key;
-    }
-
-    void Net::ContinueRead() {
-        // Closed events defer retirement of linked pipes until this turn.
-        auto& pipe = *_Pipes.at(_Continue);
-        _Continue = pipe._NextRead;
-        if (!_Continue) _ContinueTail = 0;
-        pipe._NextRead = 0;
-        Consume(pipe);
-        if (_Running && pipe._Eof && !ReadQueued(pipe)) Terminal(pipe._Key);
-    }
-
     void Net::Consume(Tcper& pipe) {
         while (_Running && !pipe._Paused && !pipe._Closing && pipe._Readable) {
-            const int available = pipe._Recv.GetDataSize();
-            int consumed = 0;
-            // A reentrant Pause/Resume cannot schedule the bytes still being
-            // inspected. Only positive progress or fresh input makes them ready.
+            // Only expose bytes covered by events already dispatched. The
+            // producer may have appended more behind the current notification.
             pipe._Readable = false;
             try {
-                if (!ITcpSession::DispatchReceive(pipe._Dispatch, pipe._Recv.GetData(), available, consumed)
-                    || consumed < 0 || consumed > available) {
-                    pipe.Close();
-                    return;
-                }
+                pipe._Recv->Read([&pipe](const void* bytes, int available) {
+                    int used = 0;
+                    if (available < pipe._Available ||
+                        !ITcpSession::DispatchReceive(pipe._Dispatch, bytes, pipe._Available, used)
+                        || used < 0 || used > pipe._Available) {
+                        pipe.Close();
+                        return 0;
+                    }
+                    pipe._Available -= used;
+                    pipe._Readable = used > 0 && pipe._Available > 0;
+                    return used;
+                });
             } catch (...) {
                 // The consumed byte count is unknown. Never replay this prefix.
                 pipe.Close();
-                if (pipe._Eof) QueueRead(pipe);
+                if (pipe._Eof) pipe.QueueRead();
                 throw;
             }
-            if (!consumed) return;
-            pipe._Recv.ReadOut(consumed);
-            pipe._Readable = consumed < available;
             if (pipe._Readable && !pipe._Paused && !pipe._Closing && _Running
                 && FoundationUtils::SafeSystem::Time::GetMicroSecond() >= _Deadline) {
-                QueueRead(pipe);
+                pipe.QueueRead();
                 return;
             }
         }
@@ -320,26 +301,36 @@ namespace Foundation {
         case EventKind::Ready: Ready(event); break;
         case EventKind::Closed: {
             const auto found = _Pipes.find(event.Key);
-            if (found != _Pipes.end() && ReadQueued(*found->second)) {
-                // Only this connection waits for its buffered prefix. A paused
-                // connection drops its backlog at EOF and cannot stall the FIFO.
+            if (found == _Pipes.end()) {
+                delete event.Peer;
+            } else {
+                // The OS has released all I/O. Keep the stream alive through
+                // any continuation already queued behind this EOF.
                 auto& pipe = *found->second;
-                pipe._Eof = true;
-                if (pipe._Paused) pipe._Closing = true;
-            } else Terminal(event.Key);
+                pipe._Eof = event.Peer;
+                if (pipe._ReadQueued) {
+                    if (pipe._Paused) pipe._Closing = true;
+                    break;
+                }
+            }
+            Terminal(event.Key);
             break;
         }
         case EventKind::Received: {
+            if (event.Size && _ReadCredits.fetch_add(1) == 0) Wake();
             const auto found = _Pipes.find(event.Key);
-            Tcper* pipe = found == _Pipes.end() ? nullptr : found->second;
-            const bool deliver = pipe && !pipe->_Closing && pipe->_Connected;
-            const bool stored = deliver && pipe->_Recv.GetDataSize() <= MaxBuffered - event.Size
-                && pipe->_Recv.TryWrite(event.Block->Data, event.Size, __FILE__, __LINE__);
-            FreeRead(event.Block);
-            if (stored) {
-                pipe->_Readable = true;
-                if (!pipe->_Paused && !ReadQueued(*pipe)) Consume(*pipe);
-            } else if (deliver) pipe->Close();
+            if (found == _Pipes.end()) break;
+            auto& pipe = *found->second;
+            if (event.Size) {
+                if (pipe._Closing || !pipe._Connected) break;
+                pipe._Available += event.Size;
+                pipe._Readable = true;
+                if (pipe._ReadQueued) break;
+            } else {
+                pipe._ReadQueued = false;
+            }
+            Consume(pipe);
+            if (_Running && pipe._Eof && !pipe._ReadQueued) Terminal(event.Key);
             break;
         }
         }
@@ -373,20 +364,9 @@ namespace Foundation {
         const auto start = FoundationUtils::SafeSystem::Time::GetMicroSecond();
         _Deadline = start + 2000;
         if (_Udp.load(std::memory_order_acquire)) DispatchUdp(start + 1000);
-        // Alternate local continuations and worker events even when a callback
-        // uses the whole time budget. Visit each queued ID at most once here.
-        Id last = _ContinueTail;
         Event event{};
-        while (_Running && FoundationUtils::SafeSystem::Time::GetMicroSecond() < _Deadline) {
-            if ((!last || _EventFirst) && _Events.Pull(event)) {
-                _EventFirst = false;
-                Dispatch(event);
-            } else if (last) {
-                if (_Continue == last) last = 0;
-                _EventFirst = true;
-                ContinueRead();
-            } else break;
-        }
+        while (_Running && FoundationUtils::SafeSystem::Time::GetMicroSecond() < _Deadline
+               && _Events.Pull(event)) Dispatch(event);
     }
 
     void Net::Handle(Request request) {
@@ -420,6 +400,29 @@ namespace Foundation {
             }
         }
         Reap(t);
+    }
+
+    char* Net::BeginRead(Transport& t) {
+        if (_ReadCredits.load()) {
+            t.Recv.Trim((std::max)(t.InitialSize, 4 * ReadSize));
+            if (char* tail = t.Recv.ReserveWrite(ReadSize)) {
+                _ReadCredits.fetch_sub(1);
+                return tail;
+            }
+        }
+        // Either notification slots are full or a callback pins the prefix.
+        // Do not wait here: this worker also serves every other connection.
+        t.ReadDeferred = true;
+        ++_DeferredReads;
+        return nullptr;
+    }
+
+    void Net::EndRead(Transport& t, int size) {
+        const bool overflow = size > MaxBuffered - t.Recv.GetDataSize();
+        t.Recv.CommitWrite(overflow ? 0 : size);
+        if (size && !overflow) Publish({EventKind::Received, t.Key, size});
+        else _ReadCredits.fetch_add(1);
+        if (overflow) CloseTransport(t);
     }
 
     void Net::ResumeReads() {

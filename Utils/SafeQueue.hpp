@@ -3,7 +3,7 @@
 
 #include "XLock.hpp"
 #include "SafeSystem.hpp"
-#include <type_traits>
+#include <stdexcept>
 
 namespace FoundationUtils {
     namespace SafeQueue {
@@ -35,6 +35,7 @@ namespace FoundationUtils {
 
         template<typename T, int Size = 256, int Capacity = 256>
         class SpscQueue : public iQueue<T> {
+            static_assert(Size > 0 && Capacity >= 0);
         public:
             SpscQueue()
                 : _Size(Size), _ReadIndex(0), _WriteIndex(0),
@@ -48,6 +49,18 @@ namespace FoundationUtils {
                 }
             }
 
+            // Never grow or wait for a consumer. The free slots form one
+            // contiguous run from the write cursor, including across wrap.
+            bool TryPush(const T& o, uint32_t reserve = 0) {
+                AUTO_LOCK(_PushLock);
+                if (reserve >= static_cast<uint32_t>(_Size)) return false;
+                auto last = _WriteIndex + reserve;
+                if (last >= static_cast<uint32_t>(_Size)) last -= _Size;
+                if (_QueuePoint[last]._Sign.load(std::memory_order_acquire) != NoData) return false;
+                Write(o);
+                return true;
+            }
+
             void Push(const T& o) override {
                 AUTO_LOCK(_PushLock);
 
@@ -56,6 +69,7 @@ namespace FoundationUtils {
                     AUTO_LOCK(_CapacityLock);
 
                     if (_QueuePoint[_WriteIndex]._Sign.load(std::memory_order_acquire) != 0) {
+                        if constexpr (Capacity == 0) throw std::overflow_error("SpscQueue full");
                         const int newSize = _Size + Capacity;
                         auto* old = _QueuePoint;
                         auto* neo = txnew QueueSpace<T>[newSize];
@@ -83,12 +97,7 @@ namespace FoundationUtils {
                     }
                 }
 
-                // 正常写入：先写数据，再发布 HasData
-                _QueuePoint[_WriteIndex]._Data = o;
-                _QueuePoint[_WriteIndex]._Sign.store(1, std::memory_order_release);
-
-                if (++_WriteIndex >= _Size) _WriteIndex = 0;
-                _WriteCount.fetch_add(1, std::memory_order_relaxed);
+                Write(o);
             }
 
             bool Pull(OUT T& o) override {
@@ -114,8 +123,13 @@ namespace FoundationUtils {
             }
 
         private:
-            // 可选：限制 T，避免 UB（如果你确实需要支持非平凡 T，就必须写显式 move/构造/析构）
-            // static_assert(std::is_trivially_copyable<T>::value, "T 必须是平凡可拷贝类型");
+            // Called with _PushLock held, after checking capacity.
+            void Write(const T& o) {
+                _QueuePoint[_WriteIndex]._Data = o;
+                _QueuePoint[_WriteIndex]._Sign.store(HasData, std::memory_order_release);
+                if (++_WriteIndex >= _Size) _WriteIndex = 0;
+                _WriteCount.fetch_add(1, std::memory_order_relaxed);
+            }
 
             SpinLock _CapacityLock; // 仅用于扩容与 Pop 的互斥
             SpinLock _PushLock;
@@ -130,41 +144,6 @@ namespace FoundationUtils {
 
             std::atomic<uint64_t> _ReadCount;
             std::atomic<uint64_t> _WriteCount;
-        };
-
-        // Zero growth opts into a fixed ring. Exactly one producer calls
-        // TryPush, exactly one consumer calls Pull. A producer can reserve
-        // slots for control records without bypassing FIFO order.
-        template<typename T, int Size>
-        class SpscQueue<T, Size, 0> final {
-            static_assert(Size > 0 && (Size & (Size - 1)) == 0);
-            static_assert(std::is_trivially_copyable_v<T>);
-            static_assert(std::atomic<uint32_t>::is_always_lock_free);
-        public:
-            bool TryPush(const T& value, uint32_t reserve = 0) noexcept {
-                const auto write = _Write.load(std::memory_order_relaxed);
-                const auto used = write - _Read.load(std::memory_order_acquire);
-                if (reserve >= Size || used >= Size - reserve) return false;
-                _Slots[write & (Size - 1)] = value;
-                _Write.store(write + 1, std::memory_order_release);
-                return true;
-            }
-
-            bool Pull(T& value) noexcept {
-                const auto read = _Read.load(std::memory_order_relaxed);
-                if (read == _Write.load(std::memory_order_acquire)) return false;
-                value = _Slots[read & (Size - 1)];
-                _Read.store(read + 1, std::memory_order_release);
-                return true;
-            }
-
-        private:
-            T _Slots[Size];
-            // Separate producer and consumer cache lines.
-            alignas(64) std::atomic<uint32_t> _Write{0};
-            char _WritePadding[64 - sizeof(_Write)]{};
-            std::atomic<uint32_t> _Read{0};
-            char _ReadPadding[64 - sizeof(_Read)]{};
         };
     }
 }

@@ -1,4 +1,5 @@
 #include "UdpInternal.h"
+#include <exception>
 
 namespace Foundation::Udp {
     namespace {
@@ -49,18 +50,23 @@ namespace Foundation::Udp {
         }
     }
 
+    bool Message::Reserve(std::atomic<unsigned>& budget, int size, unsigned limit) {
+        const auto charge = Charge(size);
+        if (budget.fetch_add(charge) <= limit - charge) return true;
+        budget.fetch_sub(charge);
+        return false;
+    }
+
     Message* Message::Allocate(std::atomic<unsigned>& budget, int size, const sockaddr_in& address,
                                unsigned limit) {
-        const unsigned charge = unsigned(sizeof(Message)) + size;
-        if (budget.fetch_add(charge) <= limit - charge) {
-            if (auto* mem = ::operator new(charge, std::nothrow)) return new (mem) Message{address, size};
-        }
-        budget.fetch_sub(charge);
+        if (!Reserve(budget, size, limit)) return nullptr;
+        if (auto* mem = ::operator new(Charge(size), std::nothrow)) return new (mem) Message{address, size};
+        budget.fetch_sub(Charge(size));
         return nullptr;
     }
 
     void Message::Free(std::atomic<unsigned>& budget, Message* message) {
-        budget.fetch_sub(unsigned(sizeof(Message)) + message->Size);
+        budget.fetch_sub(Charge(message->Size));
         message->~Message();
         ::operator delete(message);
     }
@@ -77,7 +83,11 @@ namespace Foundation::Udp {
         Bind(nullptr, nullptr);
         Message* block = nullptr;
         while (Out.Pull(block)) Message::Free(Port.Owner.Sending, block);
-        while (In.Pull(block)) Message::Free(Port.Owner.Receiving, block);
+        Received event{};
+        while (In.Pull(event)) {
+            if (Port.Type == Mode::Datagram) Message::Free(Port.Owner.Receiving, event.Datagram);
+            else Port.Owner.Receiving.fetch_sub(Message::Charge(event.Size));
+        }
         if (UsesFixedSlot) --Port.Owner.FixedSessions;
     }
 
@@ -282,18 +292,33 @@ namespace Foundation::Udp {
 
     void State::DeliverMessages(Pipe& pipe, UInt64 deadline) {
         for (unsigned n = 0; n < DispatchBatch && !pipe.Closing && !pipe.Paused && pipe.InCount; ++n) {
-            Message* block = nullptr;
-            if (!pipe.In.Pull(block)) break;
+            Received event{};
+            if (!pipe.In.Pull(event)) break;
             --pipe.InCount;
-            try {
-                if (pipe.Raw) pipe.Raw->OnReceive(Ip(block->Address), ntohs(block->Address.sin_port),
-                                                  block->Data(), block->Size);
-                else if (pipe.Session && pipe.Connected) pipe.Session->OnReceive(block->Data(), block->Size);
-            } catch (...) {
+            if (pipe.Port.Type == Mode::Datagram) {
+                auto* block = event.Datagram;
+                try {
+                    pipe.Raw->OnReceive(Ip(block->Address), ntohs(block->Address.sin_port),
+                                        block->Data(), block->Size);
+                } catch (...) {
+                    Message::Free(Receiving, block);
+                    throw;
+                }
                 Message::Free(Receiving, block);
-                throw;
+            } else {
+                // The notification was removed. Consume exactly its payload
+                // even if the callback throws, then propagate the exception.
+                std::exception_ptr failure;
+                const bool read = pipe.Recv.Read([&](const void* data, int available) {
+                    if (event.Size > available) std::terminate();
+                    try { pipe.Session->OnReceive(data, event.Size); }
+                    catch (...) { failure = std::current_exception(); }
+                    return event.Size;
+                });
+                if (!read) std::terminate();
+                Receiving.fetch_sub(Message::Charge(event.Size));
+                if (failure) std::rethrow_exception(failure);
             }
-            Message::Free(Receiving, block);
             if (!Owner._Running) return;
             if (!n) Owner.Wake();
             if (FoundationUtils::SafeSystem::Time::GetMicroSecond() >= deadline) break;

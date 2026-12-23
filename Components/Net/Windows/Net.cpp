@@ -95,7 +95,8 @@ namespace Foundation {
                 }
             }
             if (_DeferredReads && _ReadCredits.load()) ResumeReads();
-            const auto timeoutMs = static_cast<DWORD>(PumpUdp(stopping));
+            auto timeoutMs = static_cast<DWORD>(PumpUdp(stopping));
+            if (_DeferredReads && _ReadCredits.load() && timeoutMs > 1) timeoutMs = 1;
             if (stopping && _Transports.empty() && UdpStopped()) return;
 
             // Only the first dequeue waits. Revisit UDP timers even if the

@@ -4,23 +4,16 @@ namespace Foundation {
     using namespace Tcp;
 
     bool Net::PostRecv(Transport& t) {
-        if (!_ReadCredits.load()) {
-            ++_DeferredReads;
-            t.ReadDeferred = true;
-            return true;
-        }
-        if (!_SpareReads.Pull(t.Reading)) t.Reading = new (std::nothrow) ReceiveBlock;
-        if (!t.Reading) return false;
-        _ReadCredits.fetch_sub(1);
+        char* tail = BeginRead(t);
+        if (!tail) return true;
         auto& op = t.Input;
         op.Overlapped = {};
         op.Type = Operation::Receive;
-        op.Buffer = {ReadSize, t.Reading->Data};
+        op.Buffer = {ReadSize, tail};
         DWORD flags = 0;
         if (WSARecv(t.Socket, &op.Buffer, 1, nullptr, &flags, &op.Overlapped, nullptr) == SOCKET_ERROR
             && WSAGetLastError() != WSA_IO_PENDING) {
-            FreeRead(t.Reading);
-            t.Reading = nullptr;
+            EndRead(t, 0);
             return false;
         }
         ++t.Pending;
@@ -45,12 +38,15 @@ namespace Foundation {
             CloseTransport(t);
             return;
         }
-        Publish({EventKind::Ready, t.Key, t.Listener, t.Address, nullptr, t.InitialSize});
+        Publish({EventKind::Ready, t.Key, 0, &t});
     }
 
     void Net::Complete(Transport& t, Operation op, DWORD error, DWORD bytes) {
         --t.Pending;
-        if (t.Closing) return; // The last completion releases all outstanding storage in Reap.
+        if (t.Closing) {
+            if (op == Operation::Receive) EndRead(t, 0);
+            return;
+        }
         switch (op) {
         case Operation::Accept:
             Accepted(t, error);
@@ -63,13 +59,8 @@ namespace Foundation {
             }
             break;
         case Operation::Receive:
-            if (error || !bytes) {
-                CloseTransport(t);
-                break;
-            }
-            Publish({EventKind::Received, t.Key, 0, {}, t.Reading, static_cast<int>(bytes)});
-            t.Reading = nullptr;
-            if (!PostRecv(t)) CloseTransport(t);
+            EndRead(t, error ? 0 : static_cast<int>(bytes));
+            if (error || !bytes || (!t.Closing && !PostRecv(t))) CloseTransport(t);
             break;
         case Operation::Send: {
             if (error || !bytes || bytes > t.Output.Buffer.len) {
@@ -112,14 +103,12 @@ namespace Foundation {
 
     void Net::Reap(Transport& t) {
         if (!t.Closing || t.Pending) return;
-        if (t.Reading) FreeRead(t.Reading);
         while (t.Head) {
             SendBlock* next = t.Head->Next;
             FreeSend(t.Head);
             t.Head = next;
         }
         _Transports.erase(t.Key);
-        Publish({EventKind::Closed, t.Key});
-        delete &t;
+        Publish({EventKind::Closed, t.Key, 0, &t});
     }
 }

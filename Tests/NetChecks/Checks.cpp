@@ -96,6 +96,7 @@ public:
         Event event{};
         Wait([&] { return net._Events.Pull(event); }, "worker stalled without Update");
         Check(event.Kind == kind, "unexpected event order");
+        if (kind == EventKind::Received) Check(!event.Peer, "data notification carried a transport");
         return event;
     }
 
@@ -103,6 +104,8 @@ public:
         net._Deadline = UINT64_MAX;
         net.Dispatch(event);
     }
+
+    static int Pending(Net& net) { return net._Events.Count(); }
 
     static void LimitReads(Net& net) {
         Check(!net._Admitted.load() && net._ReadCredits.load() == Tcp::ReceiveSlots,
@@ -121,8 +124,8 @@ public:
             return !net._Admitted.load() && !net._SendBlocks.load() && !net._SendBytes.load()
                 && net._ReadCredits.load() == Tcp::ReceiveSlots;
         }, "transport credits not recovered");
-        Check(net._Pipes.empty() && net._Servers.empty() && !net._Continue && !net._ContinueTail,
-              "logical objects or local continuations leaked");
+        Check(net._Pipes.empty() && net._Servers.empty() && net._Events.Empty(),
+              "logical objects or events leaked");
     }
 };
 }
@@ -148,6 +151,7 @@ struct Session final : Foundation::ITcpSession {
     Net* NestedUpdate = nullptr;
     bool SlowFirstReceive = false;
     std::function<void()> Received;
+    const char* ExpectedAddress = nullptr;
     int Chunk = INT_MAX;
     Net* Reconnect = nullptr;
     UInt16 Port = 0;
@@ -180,6 +184,7 @@ struct Session final : Foundation::ITcpSession {
         } else if (DeleteOnClosed) delete this;
     }
     int OnReceive(const void* data, int size) override {
+        if (ExpectedAddress) Check(data == ExpectedAddress + T.Bytes.size(), "TCP callback copied receive data");
         Check(owner == std::this_thread::get_id() && _Pipe, "receive thread/pipe");
         Check(T.Connected == T.Closed + 1 && !T.Failed, "data outside connection lifetime");
         ++T.Receives;
@@ -260,6 +265,9 @@ void VerifyQueue() {
     FoundationUtils::SafeQueue::SpscQueue<unsigned, 4, 0> queue;
     for (unsigned i = 0; i < 3; ++i) Check(queue.TryPush(i, 1), "reserve");
     Check(!queue.TryPush(9, 1) && queue.TryPush(3) && !queue.TryPush(4), "control capacity");
+    bool overflow = false;
+    try { queue.Push(4); } catch (const std::overflow_error&) { overflow = true; }
+    Check(overflow && queue.Count() == 4, "fixed Push overwrote data");
     std::thread producer([&] {
         for (unsigned i = 4; i < 200000; ++i)
             while (!queue.TryPush(i)) std::this_thread::yield();
@@ -270,6 +278,40 @@ void VerifyQueue() {
         Check(i == out, "ring FIFO under wraparound");
     }
     producer.join();
+
+    FoundationUtils::SafeQueue::SpscQueue<unsigned, 3, 2> growing;
+    unsigned value = 0;
+    growing.Push(1);
+    growing.Push(2);
+    Check(growing.Pull(value) && value == 1, "queue setup");
+    Check(growing.TryPush(3, 1) && !growing.TryPush(4, 1) && growing.TryPush(4)
+          && !growing.TryPush(5), "wrapped reservation or unexpected growth");
+    growing.Push(5);
+    Check(!growing.TryPush(6, 1) && growing.TryPush(6), "reservation after growth");
+    for (unsigned i = 2; i <= 6; ++i)
+        Check(growing.Pull(value) && value == i, "growth lost FIFO order");
+
+    // Both sides contend and wrap. Each consumer records into its own array
+    // so duplicate values can be detected after all participants join.
+    constexpr unsigned count = 20000;
+    FoundationUtils::SafeQueue::SpscQueue<unsigned, 31, 0> shared;
+    std::vector<unsigned> results(2 * count);
+    auto put = [&](unsigned start) {
+        for (unsigned i = start; i < start + count; ++i)
+            while (!shared.TryPush(i, start ? 1 : 0)) std::this_thread::yield();
+    };
+    auto take = [&](unsigned start) {
+        for (unsigned i = start; i < start + count; ++i)
+            while (!shared.Pull(results[i])) std::this_thread::yield();
+    };
+    std::thread a(put, 0), b(put, count), c(take, 0);
+    take(count);
+    a.join();
+    b.join();
+    c.join();
+    std::sort(results.begin(), results.end());
+    for (unsigned i = 0; i < results.size(); ++i) Check(results[i] == i, "lost or duplicate slot");
+    Check(shared.Empty(), "shared queue not drained");
 }
 
 void VerifyBuffer() {
@@ -277,7 +319,7 @@ void VerifyBuffer() {
     constexpr unsigned count = 50000;
     std::thread producer([&] {
         for (unsigned i = 0; i < count; ++i)
-            Check(buffer.TryWrite(&i, sizeof(i), __FILE__, __LINE__), "append");
+            buffer.Write(&i, sizeof(i), __FILE__, __LINE__);
     });
     unsigned next = 0;
     while (next != count) {
@@ -453,7 +495,7 @@ void VerifyEarlyEof(Net& net) {
         if (mode != Reject) server->Target = session;
         const Socket peer = Dial(Listen(net, *server));
         const auto ready = Host::Take(net, EventKind::Ready);
-        Check(ready.Listener && !server->Calls, "passive worker dispatched accept");
+        Check(ready.Peer && ready.Peer->Listener && !server->Calls, "passive worker dispatched accept");
         if (mode != NoData) Check(send(peer, "head", 4, 0) == 4, "early bytes");
         Check(!shutdown(peer, EndWrite), "early peer shutdown");
         std::vector<Event> received;
@@ -465,6 +507,9 @@ void VerifyEarlyEof(Net& net) {
         }
         const auto closed = Host::Take(net, EventKind::Closed);
         Check(closed.Key == ready.Key && !server->Calls, "EOF before Session binding");
+        Check(closed.Peer == ready.Peer && ready.Peer->Recv.GetDataSize() == total,
+              "TCP input was not committed before main-thread dispatch");
+        if (mode == Data) session->ExpectedAddress = ready.Peer->Recv.GetData();
         if (mode == DestroyServer) {
             delete server;
             server = nullptr;
@@ -501,8 +546,7 @@ void VerifyContinuation(Net& net) {
     ClosePeer(peer);
 }
 
-// Drain actual receive events into the owner's buffer, independently of
-// socket fragmentation. No more input is needed to deliver a resumed stream.
+// Drain the length notifications. The worker has already committed the bytes.
 void BufferPaused(Net& net, Socket peer, const std::string& data) {
     int remaining = static_cast<int>(data.size());
     Check(send(peer, data.data(), remaining, 0) == remaining, "paused stream send");
@@ -512,6 +556,40 @@ void BufferPaused(Net& net, Socket peer, const std::string& data) {
         Host::Deliver(net, event);
     }
     Check(!remaining, "unexpected paused stream data");
+}
+
+void VerifyWorkerInput(Net& net) {
+    Trace trace, other;
+    Session session(trace), side(other);
+    const auto peer = Connect(net, &session, false);
+    const auto ready = Host::Take(net, EventKind::Ready);
+    Host::Deliver(net, ready);
+    const auto second = Connect(net, &side);
+    Check(send(peer, "a", 1, 0) == 1, "first byte");
+    const auto first = Host::Take(net, EventKind::Received);
+    Check(send(peer, "b", 1, 0) == 1, "second byte");
+    const auto next = Host::Take(net, EventKind::Received);
+    Check(ready.Peer->Recv.GetDataSize() == 2 && !trace.Receives, "owner had to copy TCP bytes");
+    const std::string tail(Foundation::Tcp::ReadSize * 3, 'x');
+    session.Received = [&] {
+        if (trace.Receives != 1) return;
+        Check(trace.Bytes == "a", "future TCP notification consumed prematurely");
+        Check(send(peer, tail.data(), int(tail.size()), 0) == int(tail.size()), "send while callback pins data");
+        Wait([&] { return ready.Peer->Recv.GetDataSize() > 2; }, "no tail append during callback");
+        Check(send(second, "!", 1, 0) == 1, "side input");
+        Check(!shutdown(second, EndWrite), "side EOF");
+        // The stream needs a move to take the whole tail. Another connection
+        // must still progress while this callback pins the old prefix.
+        Wait([&] { return Host::Pending(net) >= 3; }, "callback stalled the shared network worker");
+    };
+    Host::Deliver(net, first);
+    Host::Deliver(net, next);
+    Check(!shutdown(peer, EndWrite), "tail EOF");
+    Host::Empty(net);
+    Check(trace.Bytes == "ab" + tail && trace.Closed == 1 && other.Bytes == "!" && other.Closed == 1,
+          "worker lost data or EOF across a deferred relocation");
+    ClosePeer(peer);
+    ClosePeer(second);
 }
 
 void VerifyStreamResume(Net& net) {
@@ -548,6 +626,7 @@ void VerifyStreamResume(Net& net) {
     second.Resume();
     second.Pause();
     second.Resume();
+    Check(Host::Pending(net) == 2, "resume did not publish one event per buffered stream");
     Check(!a.Receives && !b.Receives, "synchronous TCP resume");
     Wait([&] { net.EarlyUpdate(&runtime); return a.Receives && b.Receives; }, "resumed TCP peer starved");
     Check(a.Bytes == "0" && b.Bytes == "side" && b.Receives == 1, "TCP pause inside callback or duplicate resume");
@@ -568,6 +647,7 @@ void VerifyStreamResume(Net& net) {
     for (int i = 0; i < 8; ++i) {
         second.Pause();
         second.Resume();
+        Check(!Host::Pending(net), "half packet generated a spurious Received");
         net.EarlyUpdate(&runtime);
     }
     Check(b.Receives == 2 && b.Bytes == "side", "zero consumption spun without new input");
@@ -595,16 +675,17 @@ void VerifyQueuedTerminal(Net& net) {
         BufferPaused(net, peer, "abc");
         BufferPaused(net, other, "ok");
         session->Chunk = 1;
+        // EOF is already published when the owner appends both notifications.
+        Check(!shutdown(peer, EndWrite), "deferred stream EOF");
+        Wait([&] { return Host::Pending(net) == 1; }, "EOF not queued before resume");
         session->Resume();
         side.Resume();
-        // Force EOF to be observed before either queued ID is serviced.
-        Check(!shutdown(peer, EndWrite), "deferred stream EOF");
+        Check(Host::Pending(net) == 3, "resume did not append notifications after EOF");
         if (mode == 0) session->Pause();
         if (mode == 1) session->Close();
         if (mode == 2) { delete session; session = nullptr; }
         if (mode == 3) session->DeleteOnReceive = true;
         if (mode == 4) session->Received = [] { throw std::runtime_error("stream receive"); };
-        Host::Deliver(net, Host::Take(net, EventKind::Closed));
         bool caught = false;
         Wait([&] {
             try { net.EarlyUpdate(&runtime); }
@@ -662,10 +743,10 @@ void VerifyRebind(Net& net) {
     session.Port = port;
     session.Pause();
     BufferPaused(net, peer, "old");
+    ClosePeer(peer);
+    Wait([&] { return Host::Pending(net) == 1; }, "old EOF not queued");
     session.Resume();
     session.Pause();
-    ClosePeer(peer);
-    Host::Deliver(net, Host::Take(net, EventKind::Closed));
     Wait([&] { net.EarlyUpdate(&runtime); return trace.Connected == 2; }, "reconnect in callback");
     peer = accept(listener, nullptr, nullptr);
     ClosePeer(listener);
@@ -780,7 +861,7 @@ void VerifyShutdown(Net& net) {
 int main() {
     VerifyQueue();
     VerifyBuffer();
-    std::puts("PASS bounded SPSC, XBuffer relocation/clear");
+    std::puts("PASS queue wraparound, reserve, growth, concurrent producers and consumers, XBuffer");
     auto* net = Host::Start();
     auto* other = Host::Start();
     VerifyCloseOrder(*net);
@@ -792,6 +873,7 @@ int main() {
     VerifyListen(*net);
     VerifyEarlyEof(*net);
     VerifyContinuation(*net);
+    VerifyWorkerInput(*net);
     VerifyStreamResume(*net);
     VerifyQueuedTerminal(*net);
     std::puts("PASS paused TCP streams, bounded resume, half packets and EOF");

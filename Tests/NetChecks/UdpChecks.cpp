@@ -175,6 +175,7 @@ void VerifyDatagramResume(Peers peers) {
     b.Resume();
     b.Resume();
     Check(b.Messages.empty() && PipeOf(b).InCount == 24, "synchronous datagram resume");
+    Check(!PipeOf(b).Recv.GetDataSize(), "raw datagrams entered the reliable byte stream");
     peers.Server.EarlyUpdate(&runtime);
     Check(b.Messages.size() == 1, "datagram resume bypassed time budget");
     size_t previous = 1;
@@ -288,6 +289,7 @@ struct Session final : Foundation::IReliableUdper {
     enum Action { Normal, CloseConnected, CloseReceive, DeleteConnected, DeleteReceive, DeleteClosed };
     Trace& T;
     Action Mode;
+    const void* ExpectedAddress = nullptr;
     std::function<void()> Received;
     explicit Session(Trace& trace, Action action = Normal) : T(trace), Mode(action) {}
     ~Session() override { ++T.Destroyed; }
@@ -309,6 +311,7 @@ struct Session final : Foundation::IReliableUdper {
         Check(Owner == std::this_thread::get_id() && _Pipe && T.Connected == T.Closed + 1,
               "receive thread/lifetime");
         Check(data && size > 0, "invalid reliable message");
+        if (ExpectedAddress) Check(data == ExpectedAddress, "reliable callback copied the KCP payload");
         T.Messages.emplace_back(static_cast<const char*>(data), size);
         if (Received) Received();
         if (Mode == CloseReceive) Shut();
@@ -399,6 +402,10 @@ void VerifyReliableResume(Peers peers) {
     }
     Buffered(first, 1);
     Buffered(target, unsigned(expected.size()));
+    int buffered = 0;
+    for (const auto& message : expected) buffered += int(message.size());
+    Check(PipeOf(first).Recv.GetDataSize() == 4 && PipeOf(target).Recv.GetDataSize() == buffered,
+          "KCP did not commit complete payloads before owner dispatch");
     Check(target.Send("back", 4), "paused reliable output");
     peers.Wait([&] { return !sender.T.Messages.empty(); }, "paused reliable send stalled", false);
     Check(sender.T.Messages.front() == "back" && first.T.Messages.empty() && target.T.Messages.empty(),
@@ -430,6 +437,7 @@ void VerifyReliableResume(Peers peers) {
     catch (const std::runtime_error&) { threw = true; }
     Check(threw && target.T.Messages.size() == 3 && PipeOf(target).InCount == 45,
           "exception lost or over-consumed queued data");
+    Check(PipeOf(target).Recv.GetDataSize() == buffered - 3, "exception left the failed message in XBuffer");
     target.Resume();
     Check(target.T.Messages.size() == 3, "redundant resume dispatched data");
     size_t previous = 3;
@@ -439,7 +447,7 @@ void VerifyReliableResume(Peers peers) {
         previous = count;
         return count >= expected.size();
     }, "reliable queue stalled without new input");
-    Check(target.T.Messages == expected && !PipeOf(target).InCount && !depth,
+    Check(target.T.Messages == expected && !PipeOf(target).InCount && !PipeOf(target).Recv.GetDataSize() && !depth,
           "reliable resume reordered or duplicated data");
     Check(first.T.Messages.empty() && first.IsConnected() && PipeOf(first).InCount == 1,
           "resume affected the paused peer");
@@ -454,6 +462,7 @@ void VerifyReliableResume(Peers peers) {
     }
     target.Received = {};
     target.Mode = Session::CloseReceive;
+    target.ExpectedAddress = PipeOf(target).Recv.GetData(); // Finished, no more writer.
     target.Resume();
     Check(target.T.Messages == expected && !target.T.Closed, "resume entered receive or terminal callback");
     peers.Wait([&] { return target.T.Closed && sender.T.Closed; }, "close terminal missing");
@@ -499,7 +508,8 @@ void VerifyPausedCredit(Peers peers) {
         // Isolated rings share the actual instance budget but are never
         // published to the worker. Fill them deterministically instead of
         // assuming 32 MiB of raw datagrams can cross a socket without loss.
-        Pipe first(port, {}, 0), second(port, {}, 0);
+        Endpoint raw(port.Owner, 0, Mode::Datagram, {});
+        Pipe first(raw, {}, 0), second(raw, {}, 0);
         first.Pause();
         second.Pause();
         const auto from = Address(sender.LocalPort());
@@ -516,7 +526,7 @@ void VerifyPausedCredit(Peers peers) {
         // An empty queue can take one message, regardless of Pause. Even
         // an unpaused queue with no consumer cannot hoard the reserve.
         {
-            Pipe active(port, {}, 0);
+            Pipe active(raw, {}, 0);
             Check(active.Offer(from, large.data(), EndpointIo::MaxDatagram)
                   && !active.Offer(from, large.data(), EndpointIo::MaxDatagram)
                   && budget.load() == initial + charge && budget.load() <= MaxBytes,
@@ -529,7 +539,8 @@ void VerifyPausedCredit(Peers peers) {
         for (unsigned n = 1; n <= 3; ++n) {
             Check(sender.Send(large.data(), MaxMessage), "live send under pressure");
             peers.Wait([&] { return rx.Messages.size() == n; }, "active receive starved by paused queues");
-            Check(rx.Messages.back() == large && PipeOf(paused).InCount == 1 && rx2.Messages.empty(),
+            Check(rx.Messages.back() == large && PipeOf(paused).InCount == 1
+                  && PipeOf(paused).Recv.GetDataSize() == 5 && rx2.Messages.empty(),
                   "active bytes or paused backpressure incorrect");
         }
     }

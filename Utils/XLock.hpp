@@ -52,22 +52,23 @@ namespace FoundationUtils {
 
         bool TryLock() override {
             const UInt64 threadID = SafeSystem::Process::GetCurrentThreadID();
-            if (_LockThreadID == threadID) {
+            if (threadID != SafeSystem::Process::InvalidID && _LockThreadID.load(std::memory_order_relaxed) == threadID) {
                 ++_Ref;
                 return true;
             }
             if (_Flag.test_and_set(std::memory_order_acquire)) {
                 return false;
             }
-            _LockThreadID = threadID;
+            _LockThreadID.store(threadID, std::memory_order_relaxed);
             _Ref = 1;
             return true;
         }
 
         void Lock(const char* file, const int line) override {
-            if (_LockThreadID == SafeSystem::Process::InvalidID || _LockThreadID != SafeSystem::Process::GetCurrentThreadID()) {
+            const UInt64 threadID = SafeSystem::Process::GetCurrentThreadID();
+            if (threadID == SafeSystem::Process::InvalidID || _LockThreadID.load(std::memory_order_relaxed) != threadID) {
                 while (_Flag.test_and_set(std::memory_order_acquire)) {}
-                _LockThreadID = SafeSystem::Process::GetCurrentThreadID();
+                _LockThreadID.store(threadID, std::memory_order_relaxed);
             }
             _Ref++;
 #ifdef _DEBUG
@@ -78,23 +79,25 @@ namespace FoundationUtils {
         }
 
         void Unlock() override {
-            FoundationAssert(_LockThreadID == SafeSystem::Process::GetCurrentThreadID(), "wtf");
+            FoundationAssert(_LockThreadID.load(std::memory_order_relaxed) == SafeSystem::Process::GetCurrentThreadID(), "wtf");
             _Ref--;
             if (0 == _Ref) {
-                _LockThreadID = SafeSystem::Process::InvalidID;
+                _LockThreadID.store(SafeSystem::Process::InvalidID, std::memory_order_relaxed);
                 _Flag.clear(std::memory_order_release);
             }
         }
 
         void ForceUnlock() override {
             _Ref = 0;
-            _LockThreadID = SafeSystem::Process::InvalidID;
+            _LockThreadID.store(SafeSystem::Process::InvalidID, std::memory_order_relaxed);
             _Flag.clear(std::memory_order_release);
         }
 
     private:
         std::atomic_flag _Flag = ATOMIC_FLAG_INIT;
-        UInt64 _LockThreadID;
+        // Contenders check the owner before acquiring the flag for recursion.
+        // The flag supplies acquire/release synchronization for protected data.
+        std::atomic<UInt64> _LockThreadID;
         int _Ref;
 
 #ifdef _DEBUG

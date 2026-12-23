@@ -89,7 +89,7 @@ namespace Foundation {
             CloseTransport(t);
             return;
         }
-        Publish({EventKind::Ready, t.Key, t.Listener, t.Address, nullptr, t.InitialSize});
+        Publish({EventKind::Ready, t.Key, 0, &t});
     }
 
     void Net::Accept(Transport& listener) {
@@ -117,7 +117,9 @@ namespace Foundation {
     }
 
     bool Net::PostRecv(Transport& t) {
-        return Watch(t, t.Watching | Readable);
+        if (!Watch(t, t.Watching | Readable)) return false;
+        Read(t);
+        return true;
     }
 
     bool Net::PostSend(Transport& t) {
@@ -127,35 +129,24 @@ namespace Foundation {
     void Net::Read(Transport& t) {
         // Level-triggered readiness will re-notify after this bounded slice.
         // Even a write-side EOF must drain already readable bytes first.
+        if (t.ReadDeferred) return;
         for (int i = 0; i < 16; ++i) {
-            if (!_ReadCredits.load()) {
-                if (!t.ReadDeferred) {
-                    t.ReadDeferred = true;
-                    ++_DeferredReads;
-                }
+            char* tail = BeginRead(t);
+            if (!tail) {
                 if (!Watch(t, t.PeerEnded ? 0u : (t.Watching & Writable))) CloseTransport(t);
                 return;
             }
-            ReceiveBlock* block = nullptr;
-            if (!_SpareReads.Pull(block)) block = new (std::nothrow) ReceiveBlock;
-            if (!block) {
-                CloseTransport(t);
-                return;
-            }
-            _ReadCredits.fetch_sub(1);
             ssize_t n;
             do {
-                n = recv(t.Socket, block->Data, sizeof(block->Data), 0);
+                n = recv(t.Socket, tail, ReadSize, 0);
             } while (n == -1 && errno == EINTR);
+            const bool again = n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+            EndRead(t, n > 0 ? static_cast<int>(n) : 0);
+            if (t.Closing) return;
             if (n > 0) {
-                Publish({EventKind::Received, t.Key, 0, {}, block, static_cast<int>(n)});
-                // Level-triggered filters re-notify if more bytes arrive.
-                // Avoid allocating another block just to observe EAGAIN.
                 if (n < ReadSize && !t.PeerEnded) return;
                 continue;
             }
-            const bool again = n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
-            FreeRead(block);
             if (!again || t.PeerEnded) CloseTransport(t);
             return;
         }
@@ -206,8 +197,7 @@ namespace Foundation {
             t.Head = next;
         }
         _Transports.erase(t.Key);
-        Publish({EventKind::Closed, t.Key});
-        delete &t;
+        Publish({EventKind::Closed, t.Key, 0, &t});
     }
 
     void Net::Process(const Notification& event) {
@@ -253,7 +243,8 @@ namespace Foundation {
             }
             if (IsStopRequested()) break;
             if (_DeferredReads && _ReadCredits.load()) ResumeReads();
-            const int timeoutMs = PumpUdp(false);
+            int timeoutMs = PumpUdp(false);
+            if (_DeferredReads && _ReadCredits.load() && timeoutMs > 1) timeoutMs = 1;
             if (IsStopRequested()) break;
             const int count = _Poller.Wait(events, batch < 256 ? timeoutMs : 0);
             if (count < 0) {
