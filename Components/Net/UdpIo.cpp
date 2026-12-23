@@ -11,6 +11,23 @@
 namespace Foundation {
     namespace {
 #if defined(_WIN32)
+        // A wildcard socket may receive an unassigned loopback alias before
+        // Winsock can select that IP_PKTINFO source. Resolve the local route
+        // using a temporary UDP association, without sending any datagrams.
+        bool ResolveLoopbackRoute(in_addr local, const sockaddr_in& peer) {
+            if ((ntohl(local.s_addr) >> 24) != 127 || (ntohl(peer.sin_addr.s_addr) >> 24) != 127)
+                return false;
+            auto probe = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            if (probe == Tcp::InvalidSocket) return false;
+            sockaddr_in source{};
+            source.sin_family = AF_INET;
+            source.sin_addr = local;
+            const bool resolved = !bind(probe, reinterpret_cast<const sockaddr*>(&source), sizeof(source))
+                && !connect(probe, reinterpret_cast<const sockaddr*>(&peer), sizeof(peer));
+            Tcp::CloseSocket(probe);
+            return resolved;
+        }
+
         bool PostDatagramRead(HANDLE port, Tcp::Id key, Udp::EndpointIo& io) {
             io.Read = {};
             io.Source = {};
@@ -127,7 +144,13 @@ namespace Foundation {
             info.ipi_addr = local;
             std::memcpy(WSA_CMSG_DATA(header), &info, sizeof(info));
             DWORD sent = 0;
-            return !WSASendMsg(io.Socket, &message, 0, &sent, nullptr, nullptr) && sent == static_cast<DWORD>(size);
+            if (WSASendMsg(io.Socket, &message, 0, &sent, nullptr, nullptr) == SOCKET_ERROR) {
+                const int error = WSAGetLastError();
+                if ((error != WSAEINVAL && error != WSAEADDRNOTAVAIL) || !ResolveLoopbackRoute(local, target))
+                    return false;
+                if (WSASendMsg(io.Socket, &message, 0, &sent, nullptr, nullptr) == SOCKET_ERROR) return false;
+            }
+            return sent == static_cast<DWORD>(size);
 #elif defined(__linux__)
             iovec buffer{const_cast<char*>(bytes), static_cast<size_t>(size)};
             alignas(cmsghdr) char control[CMSG_SPACE(sizeof(in_pktinfo))]{};

@@ -11,9 +11,10 @@ namespace Foundation::Udp {
 
     constexpr int MaxMessage = 65536;
     constexpr unsigned MaxEndpoints = 128;
-    constexpr unsigned MaxSessions = 512;
+    constexpr unsigned MaxFixedSessions = 512;
     constexpr unsigned MaxBytes = 32 * 1024 * 1024;
     constexpr unsigned Window = 128;
+    constexpr unsigned DispatchBatch = 16;
 
     struct Endpoint;
     struct Peer;
@@ -25,7 +26,8 @@ namespace Foundation::Udp {
         sockaddr_in Address;
         int Size;
         char* Data() { return reinterpret_cast<char*>(this + 1); }
-        static Message* Allocate(std::atomic<unsigned>& budget, int size, const sockaddr_in& address);
+        static Message* Allocate(std::atomic<unsigned>& budget, int size, const sockaddr_in& address,
+                                 unsigned limit = MaxBytes);
         static void Free(std::atomic<unsigned>& budget, Message* message);
     };
 
@@ -40,13 +42,19 @@ namespace Foundation::Udp {
         IReliableUdper* Session = nullptr;
         Pipe* Next = nullptr;
         bool Connected = false;
+        const bool UsesFixedSlot;
+        // Owner only. Independent of endpoint rotation. Keep the first
+        // snapshot until the entire chain of reentrant resumes unwinds.
+        Pipe* NextResume = nullptr;
+        unsigned ResumeCount = 0;
 
         std::atomic<bool> Closing{false}, Paused{false}, Ready{false}, Finished{false};
         Queue<Message*, 256> Out;
         Queue<Message*, 256> In;
         std::atomic<unsigned> InCount{0};
 
-        Pipe(Endpoint& ep, const sockaddr_in& addr, Id listener) : Port(ep), Remote(addr), ListenerId(listener) {}
+        Pipe(Endpoint& ep, const sockaddr_in& addr, Id listener,
+             eReliableUdpSessionPolicy policy = eReliableUdpSessionPolicy::Fixed);
         ~Pipe() override;
         void Bind(IUdper* raw, IReliableUdper* session);
         void DetachUdper(IUdper* user) override;
@@ -57,6 +65,7 @@ namespace Foundation::Udp {
         bool Send(const std::string& ip, UInt16 port, const void* data, int size) override;
         bool Send(const void* data, int size) override;
         bool Enqueue(const sockaddr_in& to, const void* data, int size);
+        Message* AllocateReceive(int size, const sockaddr_in& from);
         bool Offer(const sockaddr_in& from, const void* data, int size);
         UInt16 LocalPort() const override;
         std::string RemoteIp() const override;
@@ -69,7 +78,7 @@ namespace Foundation::Udp {
         explicit Listener(Endpoint& ep) : Port(ep) {}
         Endpoint& Port;
         IReliableUdpServer* Server = nullptr;
-        void Bind(IReliableUdpServer* target, Id key);
+        void Bind(IReliableUdpServer* target, Id key, eReliableUdpSessionPolicy policy);
         void Release() override;
     };
 
@@ -98,6 +107,7 @@ namespace Foundation::Udp {
         // Cross-thread control cannot be blocked by full data queues. The
         // endpoint belongs to the update thread again after Retired is set.
         std::atomic<Id> ListenerId{0};
+        std::atomic<eReliableUdpSessionPolicy> Policy{eReliableUdpSessionPolicy::Fixed};
         std::atomic<bool> Stop{false}, Retired{false};
         Queue<Pipe*, 128> Pending;
 
@@ -121,7 +131,7 @@ namespace Foundation::Udp {
         Endpoint* Head = nullptr;
         Endpoint* Tail = nullptr;
         unsigned Count = 0;
-        std::atomic<unsigned> Sessions{0}, Sending{0}, Receiving{0};
+        std::atomic<unsigned> FixedSessions{0}, Sending{0}, Receiving{0};
         Queue<Endpoint*, MaxEndpoints> Open;
         Endpoint* Worker = nullptr;
         std::random_device Random;
@@ -129,9 +139,17 @@ namespace Foundation::Udp {
 
         Id NewId();
         bool Launch(Mode mode, const sockaddr_in& local, const sockaddr_in& remote,
-                    IUdper* raw, IReliableUdper* active, IReliableUdpServer* server);
+                    IUdper* raw, IReliableUdper* active, IReliableUdpServer* server,
+                    eReliableUdpSessionPolicy policy = eReliableUdpSessionPolicy::Fixed);
         void Dispatch(UInt64 deadline);
         void DispatchPipe(Endpoint& ep, Pipe& pipe, UInt64 deadline);
+        void Deliver(Pipe* poll = nullptr, UInt64 deadline = 0);
+        void DeliverMessages(Pipe& pipe, unsigned count, UInt64 deadline);
+        void EndDelivery();
+        bool Delivering = false;
+        bool RevisitResumes = false;
+        Pipe* ResumeHead = nullptr;
+        Pipe* ResumeTail = nullptr;
         void Accept(Endpoint& ep, Pipe& pipe);
         void Append(Endpoint* ep);
 

@@ -415,8 +415,10 @@ namespace Foundation {
             return _Pipe && _Pipe->Send(ip, port, data, size);
         }
         void Close() const { if (_Pipe) _Pipe->Close(); }
-        // While paused, new datagrams can be dropped. Existing queued
-        // callbacks wait for Resume unless the endpoint closes.
+        // Pause only OnReceive. Sending and bounded buffering continue.
+        // Resume delivers the current datagram snapshot synchronously on
+        // the owner thread. The reentrancy and lifetime rules below for
+        // IReliableUdper also apply to ordinary UDP.
         void Pause() { if (_Pipe) _Pipe->Pause(); }
         void Resume() { if (_Pipe) _Pipe->Resume(); }
         UInt16 LocalPort() const { return _Pipe ? _Pipe->LocalPort() : 0; }
@@ -447,8 +449,13 @@ namespace Foundation {
             return _Pipe && _Pipe->Send(data, size);
         }
         void Close() const { if (_Pipe) _Pipe->Close(); }
-        // Pause application delivery only. The network thread continues
-        // acknowledgments and heartbeats, with bounded receive credit.
+        // Pause only OnReceive. Sends, ordered buffering, acknowledgments,
+        // retransmissions, heartbeats and disconnects continue.
+        // Resume delivers the published message snapshot on the owner thread
+        // without Update's batch or time limits. Reentrant requests from
+        // OnReceive on this instance run in the outer dispatch, never recursively.
+        // Pause, close, detach or an exception interrupts delivery. The current
+        // message is consumed even on throw. A callback may destroy this target.
         void Pause() { if (_Pipe) _Pipe->Pause(); }
         void Resume() { if (_Pipe) _Pipe->Resume(); }
         UInt16 LocalPort() const { return _Pipe ? _Pipe->LocalPort() : 0; }
@@ -483,6 +490,11 @@ namespace Foundation {
         virtual void Release() { if (_Accepter) _Accepter->Release(); }
     };
 
+    enum class eReliableUdpSessionPolicy : std::uint8_t {
+        Fixed,   // Share the instance's 512 passive session slots.
+        Dynamic  // Allocate on confirmation without consuming fixed slots.
+    };
+
     class INetApi {
     public:
         virtual ~INetApi() {}
@@ -508,7 +520,30 @@ namespace Foundation {
         virtual bool LaunchUdper(IUdper* udper, const std::string& localIp = "0.0.0.0", UInt16 localPort = 0) = 0;
         virtual bool LaunchReliableUdper(IReliableUdper* udper, const std::string& host, UInt16 port) = 0;
         virtual bool LaunchReliableUdpServer(IReliableUdpServer* server, const std::string& listenIp, UInt16 listenPort) = 0;
+
+        // The three-argument entry point is Fixed. Policy applies only to new
+        // sessions of this listener generation. Both modes retain transport
+        // budgets and can reject a handshake under resource pressure.
+        // Unsupported/invalid policies return false without binding or callbacks.
+        bool LaunchReliableUdpServer(IReliableUdpServer* server, const std::string& listenIp,
+                                     UInt16 listenPort, eReliableUdpSessionPolicy policy);
     };
+
+    // Optional extension. Keep the existing INetApi virtual interface intact.
+    class IDynamicReliableUdpServerApi : public INetApi {
+        friend class INetApi;
+        virtual bool LaunchDynamicReliableUdpServer(IReliableUdpServer* server,
+                                                     const std::string& listenIp, UInt16 listenPort) = 0;
+    };
+
+    inline bool INetApi::LaunchReliableUdpServer(IReliableUdpServer* server, const std::string& listenIp,
+                                               UInt16 listenPort, eReliableUdpSessionPolicy policy) {
+        if (policy == eReliableUdpSessionPolicy::Fixed)
+            return LaunchReliableUdpServer(server, listenIp, listenPort);
+        if (policy != eReliableUdpSessionPolicy::Dynamic) return false;
+        auto* extension = dynamic_cast<IDynamicReliableUdpServerApi*>(this);
+        return extension && extension->LaunchDynamicReliableUdpServer(server, listenIp, listenPort);
+    }
 }
 
 #endif //__iNetApi_h__

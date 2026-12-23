@@ -77,9 +77,16 @@ namespace Foundation::Udp {
         } catch (...) { return 0; }
     }
 
+    Message* Pipe::AllocateReceive(int size, const sockaddr_in& from) {
+        // Leave one normal dispatch batch for active receivers under pressure.
+        // No separate allocation or reduction in the normal receive limit.
+        constexpr unsigned reserve = DispatchBatch * (MaxMessage + sizeof(Message));
+        return Message::Allocate(Port.Owner.Receiving, size, from, Paused ? MaxBytes - reserve : MaxBytes);
+    }
+
     bool Pipe::Offer(const sockaddr_in& from, const void* data, int size) {
-        if (Closing || Paused || InCount >= 256) return false;
-        auto* block = Message::Allocate(Port.Owner.Receiving, size, from);
+        if (Closing || InCount >= 256) return false;
+        auto* block = AllocateReceive(size, from);
         if (!block) return false;
         if (size) std::memcpy(block->Data(), data, size);
         if (!In.TryPush(block)) {
@@ -184,11 +191,11 @@ namespace Foundation::Udp {
             const UInt32 wait = ikcp_check(Protocol, IUINT32(now)) - IUINT32(now);
             deadline = (std::min)(deadline, now + (sent == 32 ? 0 : (std::clamp)(wait, UInt32(1), UInt32(10))));
             // Do not remove a reliable message until its destination has credit.
-            for (unsigned i = 0; i < 32 && !Channel.Paused && Channel.InCount < 256; ++i) {
+            for (unsigned i = 0; i < 32 && Channel.InCount < 256; ++i) {
                 const int size = ikcp_peeksize(Protocol);
                 if (size < 0) break;
                 if (!size || size > MaxMessage) return false;
-                auto* incoming = Message::Allocate(ep.Owner.Receiving, size, Channel.Remote);
+                auto* incoming = Channel.AllocateReceive(size, Channel.Remote);
                 if (!incoming) break;
                 if (ikcp_recv(Protocol, incoming->Data(), size) != size || !Channel.In.TryPush(incoming)) {
                     Message::Free(ep.Owner.Receiving, incoming);
@@ -240,14 +247,18 @@ namespace Foundation::Udp {
             Packet(ep, from, local, Kind::Challenge, client, value);
             return;
         }
-        if (kind != Kind::Confirm || !token || Sessions >= MaxSessions) return;
+        if (kind != Kind::Confirm || !token) return;
+        // Read the policy between two matching generation ids. A rebind
+        // must not admit an old handshake using the new listener's quota.
+        const auto policy = ep.Policy.load();
+        if (listener != ep.ListenerId ||
+            (policy == eReliableUdpSessionPolicy::Fixed && FixedSessions >= MaxFixedSessions)) return;
         for (auto& slot : ep.Handshakes) {
             if (slot.Client != client || slot.Token != token || slot.Expires <= Now ||
                 slot.ListenerId != listener || slot.Local.s_addr != local.s_addr || !Same(slot.Address, from)) continue;
             slot = {};
-            auto* pipe = new (std::nothrow) Pipe(ep, from, listener);
+            auto* pipe = new (std::nothrow) Pipe(ep, from, listener, policy);
             if (!pipe) return;
-            ++Sessions;
             auto* peer = new (std::nothrow) Peer(*pipe, client, token, local);
             if (!peer || !peer->Start() || !ep.Pending.TryPush(pipe)) {
                 delete peer;

@@ -77,7 +77,12 @@ namespace Foundation {
     Foundation::~Foundation() {
         Release();
         for (std::size_t index = s_ComponentCount; index > 0; --index) {
-            delete _OwnedComponents[index - 1];
+            // An external UDP Resume may still be returning from a callback
+            // that destroyed this host. Let that dispatcher retire its Net.
+            if (_Net && _OwnedComponents[index - 1] == _Net) {
+                static_cast<Net*>(_Net)->Destroy();
+                _Net = nullptr;
+            } else delete _OwnedComponents[index - 1];
             _OwnedComponents[index - 1] = nullptr;
         }
     }

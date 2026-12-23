@@ -5,7 +5,7 @@
 #include "INetApi.h"
 
 namespace Foundation {
-    class INet : public IFoundation, public INetApi {
+    class INet : public IFoundation, public IDynamicReliableUdpServerApi {
     public:
         virtual ~INet() {}
     };

@@ -49,9 +49,10 @@ namespace Foundation::Udp {
         }
     }
 
-    Message* Message::Allocate(std::atomic<unsigned>& budget, int size, const sockaddr_in& address) {
+    Message* Message::Allocate(std::atomic<unsigned>& budget, int size, const sockaddr_in& address,
+                               unsigned limit) {
         const unsigned charge = unsigned(sizeof(Message)) + size;
-        if (budget.fetch_add(charge) <= MaxBytes - charge) {
+        if (budget.fetch_add(charge) <= limit - charge) {
             if (auto* mem = ::operator new(charge, std::nothrow)) return new (mem) Message{address, size};
         }
         budget.fetch_sub(charge);
@@ -64,12 +65,20 @@ namespace Foundation::Udp {
         ::operator delete(message);
     }
 
+    Pipe::Pipe(Endpoint& ep, const sockaddr_in& addr, Id listener, eReliableUdpSessionPolicy policy)
+        : Port(ep), Remote(addr), ListenerId(listener),
+          UsesFixedSlot(listener != 0 && policy == eReliableUdpSessionPolicy::Fixed) {
+        // The worker is the only producer. Keep the original charge through
+        // listener replacement, pending acceptance and all failure paths.
+        if (UsesFixedSlot) ++Port.Owner.FixedSessions;
+    }
+
     Pipe::~Pipe() {
         Bind(nullptr, nullptr);
         Message* block = nullptr;
         while (Out.Pull(block)) Message::Free(Port.Owner.Sending, block);
         while (In.Pull(block)) Message::Free(Port.Owner.Receiving, block);
-        if (ListenerId) --Port.Owner.Sessions;
+        if (UsesFixedSlot) --Port.Owner.FixedSessions;
     }
 
     void Pipe::Bind(IUdper* raw, IReliableUdper* session) {
@@ -98,7 +107,27 @@ namespace Foundation::Udp {
     }
 
     void Pipe::Resume() {
-        if (Port.Owner.Owner.OnOwner() && Paused.exchange(false)) Port.Owner.Owner.Wake();
+        auto& state = Port.Owner;
+        auto& net = state.Owner;
+        if (!net.OnOwner() || !net._Running || Closing) return;
+        const unsigned snapshot = InCount.load();
+        Paused = false;
+        if (!snapshot || (!Raw && !(Session && Connected))) return;
+        if (NextResume || state.ResumeTail == this) {
+            // A different callback may have paused this snapshot midway.
+            // Revisit only its remainder, even if new data has arrived.
+            if (ResumeCount) state.RevisitResumes = true;
+            return;
+        }
+        ResumeCount = snapshot;
+        if (state.ResumeTail) state.ResumeTail->NextResume = this;
+        else state.ResumeHead = this;
+        state.ResumeTail = this;
+        if (state.Delivering) return;
+        // An external Resume needs the same lifetime protection as Update.
+        // Neither the binding nor this pipe need exist after dispatch.
+        if (net._Dispatching) state.Deliver();
+        else net.UpdateNetwork(&state);
     }
 
     UInt16 Pipe::LocalPort() const { return ntohs(Port.Address.sin_port); }
@@ -129,10 +158,12 @@ namespace Foundation::Udp {
         return true;
     }
 
-    void Listener::Bind(IReliableUdpServer* target, Id key) {
+    void Listener::Bind(IReliableUdpServer* target, Id key, eReliableUdpSessionPolicy policy) {
         Server = target;
         target->_Value = this;
         target->_Port = ntohs(Port.Address.sin_port);
+        // Release clears the previous id before a replacement can bind.
+        Port.Policy = policy;
         Port.ListenerId = key;
     }
 
@@ -191,7 +222,8 @@ namespace Foundation::Udp {
     }
 
     bool State::Launch(Mode type, const sockaddr_in& local, const sockaddr_in& remote,
-                       IUdper* raw, IReliableUdper* active, IReliableUdpServer* server) {
+                       IUdper* raw, IReliableUdper* active, IReliableUdpServer* server,
+                       eReliableUdpSessionPolicy policy) {
         const Id key = NewId();
         if (!key) return false;
         if (server && local.sin_port) {
@@ -199,7 +231,7 @@ namespace Foundation::Udp {
                 if (ep->Type != Mode::Server || ep->Address.sin_addr.s_addr != local.sin_addr.s_addr
                     || ep->Address.sin_port != local.sin_port || ep->Retired) continue;
                 if (ep->Accepter.Server || ep->Stop) return false;
-                ep->Accepter.Bind(server, key);
+                ep->Accepter.Bind(server, key, policy);
                 Owner.Wake();
                 return true;
             }
@@ -211,7 +243,7 @@ namespace Foundation::Udp {
         auto* ep = new (std::nothrow) Endpoint(*this, key, type, address);
         if (!ep) { Tcp::CloseSocket(fd); return false; }
         ep->Io.Socket = fd;
-        if (server) ep->Accepter.Bind(server, key);
+        if (server) ep->Accepter.Bind(server, key, policy);
         else {
             auto* pipe = new (std::nothrow) Pipe(*ep, remote, 0);
             if (!pipe) { delete ep; return false; }
@@ -235,7 +267,7 @@ namespace Foundation::Udp {
         try { target = server->OnMallocReliableUdper(pipe.RemoteIp(), ntohs(pipe.Remote.sin_port)); }
         catch (...) { pipe.Close(); throw; }
         if (!Owner._Running) return;
-        if (!target || target->_Pipe) { pipe.Close(); return; }
+        if (pipe.ListenerId != ep.ListenerId || !target || target->_Pipe) { pipe.Close(); return; }
         pipe.Bind(nullptr, target);
     }
 
@@ -252,25 +284,9 @@ namespace Foundation::Udp {
         }
         // Acquire Ready before consuming the first receive. A completed
         // handshake can race this pump. Leave its first message for next time.
-        const bool ready = pipe.Raw || (pipe.Session && pipe.Connected);
-        for (unsigned n = 0; ready && n < 16 && !pipe.Closing && !pipe.Paused && pipe.InCount; ++n) {
-            Message* block = nullptr;
-            if (pipe.In.Pull(block)) {
-                --pipe.InCount;
-                try {
-                    if (pipe.Raw) pipe.Raw->OnReceive(Ip(block->Address), ntohs(block->Address.sin_port),
-                                                      block->Data(), block->Size);
-                    else if (pipe.Session && pipe.Connected) pipe.Session->OnReceive(block->Data(), block->Size);
-                } catch (...) {
-                    Message::Free(Receiving, block);
-                    throw;
-                }
-                Message::Free(Receiving, block);
-                if (!Owner._Running) return;
-                if (!n) Owner.Wake();
-                if (FoundationUtils::SafeSystem::Time::GetMicroSecond() >= deadline) break;
-            }
-        }
+        if (!pipe.Paused && !pipe.Closing && pipe.InCount && (pipe.Raw || (pipe.Session && pipe.Connected)))
+            Deliver(&pipe, deadline);
+        if (!Owner._Running) return;
         if (!finished || (!pipe.Closing && !pipe.Paused && pipe.InCount)) return;
         auto* raw = pipe.Raw;
         auto* session = pipe.Session;
@@ -282,6 +298,57 @@ namespace Foundation::Udp {
             if (connected) session->OnDisconnected();
             else session->OnConnectFailed();
         }
+    }
+
+    void State::DeliverMessages(Pipe& pipe, unsigned count, UInt64 deadline) {
+        for (unsigned n = 0; n < count && !pipe.Closing && !pipe.Paused && pipe.InCount; ++n) {
+            Message* block = nullptr;
+            if (!pipe.In.Pull(block)) break;
+            --pipe.InCount;
+            if (!deadline) --pipe.ResumeCount;
+            try {
+                if (pipe.Raw) pipe.Raw->OnReceive(Ip(block->Address), ntohs(block->Address.sin_port),
+                                                  block->Data(), block->Size);
+                else if (pipe.Session && pipe.Connected) pipe.Session->OnReceive(block->Data(), block->Size);
+            } catch (...) {
+                Message::Free(Receiving, block);
+                throw;
+            }
+            Message::Free(Receiving, block);
+            if (!Owner._Running) return;
+            if (!n) Owner.Wake();
+            if (deadline && (pipe.ResumeCount || FoundationUtils::SafeSystem::Time::GetMicroSecond() >= deadline))
+                break;
+        }
+    }
+
+    void State::Deliver(Pipe* poll, UInt64 deadline) {
+        // Only regular polling has a deadline. Reentrant Resume calls enqueue
+        // one snapshot per pipe and cannot recurse into OnReceive.
+        Delivering = true;
+        try {
+            if (poll) DeliverMessages(*poll, DispatchBatch, deadline);
+            do {
+                RevisitResumes = false;
+                for (auto* p = ResumeHead; p && Owner._Running; p = p->NextResume)
+                    DeliverMessages(*p, p->ResumeCount, 0);
+            } while (RevisitResumes && Owner._Running);
+        } catch (...) {
+            EndDelivery();
+            throw;
+        }
+        EndDelivery();
+    }
+
+    void State::EndDelivery() {
+        while (ResumeHead) {
+            auto* p = ResumeHead;
+            ResumeHead = p->NextResume;
+            p->NextResume = nullptr;
+            p->ResumeCount = 0;
+        }
+        ResumeTail = nullptr;
+        Delivering = false;
     }
 
     void State::Dispatch(UInt64 deadline) {
@@ -351,10 +418,19 @@ namespace Foundation {
     }
 
     bool Net::LaunchReliableUdpServer(IReliableUdpServer* server, const std::string& ip, UInt16 port) {
+        return ListenReliableUdp(server, ip, port, eReliableUdpSessionPolicy::Fixed);
+    }
+
+    bool Net::LaunchDynamicReliableUdpServer(IReliableUdpServer* server, const std::string& ip, UInt16 port) {
+        return ListenReliableUdp(server, ip, port, eReliableUdpSessionPolicy::Dynamic);
+    }
+
+    bool Net::ListenReliableUdp(IReliableUdpServer* server, const std::string& ip, UInt16 port,
+                                eReliableUdpSessionPolicy policy) {
         sockaddr_in local{};
         auto* state = GetUdp();
         if (!state || !server || server->_Accepter) return false;
-        if (Udp::Address(ip, port, local) && state->Launch(Udp::Mode::Server, local, {}, nullptr, nullptr, server))
+        if (Udp::Address(ip, port, local) && state->Launch(Udp::Mode::Server, local, {}, nullptr, nullptr, server, policy))
             return true;
         server->OnError(nullptr);
         return false;

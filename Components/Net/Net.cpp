@@ -1,6 +1,7 @@
 #include "Net.h"
 #include "Accepter.h"
 #include "Tcper.h"
+#include "UdpInternal.h"
 
 #include <exception>
 #include <limits>
@@ -24,6 +25,14 @@ namespace Foundation {
 
     Net::~Net() {
         if (_Running) StopNetwork();
+    }
+
+    void Net::Destroy() {
+        // Either owner may go away inside a callback. The outermost dispatch
+        // keeps this instance alive through callback cleanup and worker join.
+        if (_Running) StopNetwork();
+        if (_Dispatching) _DeleteAfterDispatch = true;
+        else delete this;
     }
 
     bool Net::OnOwner() const {
@@ -295,20 +304,25 @@ namespace Foundation {
         if (Launch(foundation)) UpdateNetwork();
     }
 
-    void Net::UpdateNetwork() {
+    void Net::UpdateNetwork(Udp::State* resume) {
         // A nested Update from a callback must not dispatch a terminal and
         // destroy the pipe still being consumed by the outer Update.
         if (!_Running || !OnOwner() || _Dispatching) return;
         _Dispatching = true;
         try {
-            PumpEvents();
+            if (resume) resume->Deliver();
+            else PumpEvents();
         } catch (...) {
-            _Dispatching = false;
-            if (!_Running) FinishRelease();
+            EndDispatch();
             throw;
         }
+        EndDispatch();
+    }
+
+    void Net::EndDispatch() {
         _Dispatching = false;
         if (!_Running) FinishRelease();
+        if (_DeleteAfterDispatch) delete this;
     }
 
     void Net::PumpEvents() {

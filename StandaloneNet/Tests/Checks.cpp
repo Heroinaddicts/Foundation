@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -31,13 +32,18 @@ namespace {
 
     struct Peer final : IReliableUdper {
         int Connected = 0, Disconnected = 0;
+        const char* Destination = nullptr;
         std::vector<std::string> Messages;
         StandaloneNet* Stop = nullptr;
         void OnConnected() override {
             CHECK(std::this_thread::get_id() == Owner && IsConnected());
             ++Connected;
         }
-        void OnConnectFailed() override { Fail("connection failed", __LINE__); }
+        void OnConnectFailed() override {
+            std::fprintf(stderr, "Handshake failed for %s (connected=%d, disconnected=%d)\n",
+                         Destination ? Destination : "unknown peer", Connected, Disconnected);
+            Fail("connection failed", __LINE__);
+        }
         void OnDisconnected() override {
             CHECK(std::this_thread::get_id() == Owner);
             ++Disconnected;
@@ -199,6 +205,10 @@ namespace {
         CHECK(server.Start() && clients.Start());
         CHECK(server.Api()->LaunchReliableUdpServer(&listener, listen, 0));
         const auto port = listener.LocalPort();
+        a.Destination = "127.0.0.1";
+        b.Destination = second;
+        std::fprintf(stderr, "Handshake listener=%s:%u peers=%s,%s\n", listen, unsigned(port),
+                     a.Destination, b.Destination);
         CHECK(clients.Api()->LaunchReliableUdper(&a, "127.0.0.1", port));
         CHECK(clients.Api()->LaunchReliableUdper(&b, second, port));
         std::this_thread::sleep_for(25ms);
@@ -235,12 +245,67 @@ namespace {
         CHECK(!a._Pipe && !b._Pipe && !clients.Api());
         CHECK(server.Start() && server.Api()->LaunchReliableUdpServer(&listener, listen, port));
     }
+    void CheckExternalResume() {
+        struct Receiver final : IUdper {
+            StandaloneNet* Host = nullptr;
+            int Calls = 0;
+            bool Destroy = false, Throw = false;
+            void OnReceive(const std::string&, UInt16, const void* data, int size) override {
+                CHECK(++Calls == 1 && std::this_thread::get_id() == Owner);
+                Host->Update();
+                if (Destroy) {
+                    delete Host;
+                    Host = nullptr;
+                } else {
+                    Host->Close();
+                    CHECK(!Host->Api() && Host->Start());
+                }
+                // The old host is gone or replaced, but our message survives.
+                CHECK(_Pipe && !Send("127.0.0.1", LocalPort(), "x", 1));
+                CHECK(size == 4 && std::string(static_cast<const char*>(data), size) == "stop");
+                if (Throw) throw std::runtime_error("stop during resume");
+            }
+            void OnClosed() override { Fail("terminal after owner teardown", __LINE__); }
+        };
+        struct Source final : IUdper {
+            void OnReceive(const std::string&, UInt16, const void*, int) override {}
+        } source;
+        StandaloneNet sender;
+        CHECK(sender.Start() && sender.Api()->LaunchUdper(&source, "127.0.0.1", 0));
+        for (bool destroy : {false, true}) for (bool throwing : {false, true}) {
+            Receiver receiver;
+            receiver.Host = new StandaloneNet;
+            receiver.Destroy = destroy;
+            receiver.Throw = throwing;
+            CHECK(receiver.Host->Start() && receiver.Host->Api()->LaunchUdper(&receiver, "127.0.0.1", 0));
+            const auto port = receiver.LocalPort();
+            receiver.Pause();
+            CHECK(source.Send("127.0.0.1", port, "stop", 4));
+            const auto end = std::chrono::steady_clock::now() + 5s;
+            bool caught = false;
+            while (!receiver.Calls) {
+                CHECK(std::chrono::steady_clock::now() < end);
+                try { receiver.Resume(); } catch (const std::runtime_error&) { caught = true; }
+                if (!receiver.Calls) receiver.Pause();
+                std::this_thread::yield();
+            }
+            CHECK(caught == throwing && receiver.Calls == 1 && !receiver._Pipe);
+            auto& next = destroy ? sender : *receiver.Host;
+            CHECK(next.Api() && next.Api()->LaunchUdper(&receiver, "127.0.0.1", port));
+            delete receiver.Host;
+            receiver.Host = nullptr;
+        }
+    }
+
     void CheckClientShutdown() {
         Listener listener;
         Peer client;
         StandaloneNet server, owner;
         CHECK(server.Start() && owner.Start());
         CHECK(server.Api()->LaunchReliableUdpServer(&listener, "0.0.0.0", 0));
+        client.Destination = "127.0.0.1";
+        std::fprintf(stderr, "Shutdown handshake listener=0.0.0.0:%u peer=%s\n",
+                     unsigned(listener.LocalPort()), client.Destination);
         CHECK(owner.Api()->LaunchReliableUdper(&client, "127.0.0.1", listener.LocalPort()));
         auto& accepted = listener.Accepted[0];
         Pump(server, owner, [&] { return accepted.Connected && client.Connected; });
@@ -257,10 +322,22 @@ namespace {
 int main() {
     CheckLifecycle();
     CheckOtherTransports();
+    CheckExternalResume();
+    std::puts("PASS lifecycle, TCP, UDP and external Resume ownership");
     CheckClientShutdown();
+    std::puts("PASS client shutdown");
     CheckMessages("127.0.0.1", "127.0.0.1");
+    std::puts("PASS loopback reliable messages");
 #if defined(_WIN32) || defined(__linux__)
     CheckMessages("0.0.0.0", "127.0.0.2");
+#if defined(_WIN32)
+    // A new loopback alias on every run avoids a warm Windows route hiding
+    // a failed source selection. Keep the exact source address assertions.
+    const unsigned id = static_cast<unsigned>(std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto alias = "127." + std::to_string(1 + (id >> 16) % 254) + "."
+        + std::to_string((id >> 8) % 256) + "." + std::to_string(1 + id % 254);
+    CheckMessages("0.0.0.0", alias.c_str());
+#endif
 #endif
     std::puts("StandaloneNetChecks passed");
 }

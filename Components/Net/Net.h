@@ -20,6 +20,7 @@ namespace Foundation {
         bool LaunchTcpServer(ITcpServer* server, const std::string& ip, UInt16 port, int size) override;
         bool LaunchUdper(IUdper* udper, const std::string& ip = "0.0.0.0", UInt16 port = 0) override;
         bool LaunchReliableUdper(IReliableUdper* udper, const std::string& host, UInt16 port) override;
+        using INetApi::LaunchReliableUdpServer;
         bool LaunchReliableUdpServer(IReliableUdpServer* server, const std::string& ip, UInt16 port) override;
 
     private:
@@ -38,6 +39,9 @@ namespace Foundation {
 
         std::atomic<Udp::State*> _Udp{nullptr};
         Udp::State* GetUdp();
+        bool LaunchDynamicReliableUdpServer(IReliableUdpServer* server, const std::string& ip, UInt16 port) override;
+        bool ListenReliableUdp(IReliableUdpServer* server, const std::string& ip, UInt16 port,
+                               eReliableUdpSessionPolicy policy);
         void DispatchUdp(UInt64 deadline);
         void ReleaseUdp();
         int PumpUdp(bool stopping);
@@ -59,7 +63,9 @@ namespace Foundation {
         bool OnOwner() const;
         bool StartNetwork();
         void StopNetwork();
-        void UpdateNetwork();
+        void UpdateNetwork(Udp::State* resume = nullptr);
+        void EndDispatch();
+        void Destroy();
         void Control(Request request);
         void PumpEvents();
         void FinishRelease();
@@ -74,6 +80,7 @@ namespace Foundation {
         bool _Running = false;
         std::thread::id _OwnerThread{};
         bool _Dispatching = false;
+        bool _DeleteAfterDispatch = false;
         Id _Continue = 0;
         UInt64 _Deadline = 0;
 

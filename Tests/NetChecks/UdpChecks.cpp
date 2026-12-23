@@ -1,8 +1,10 @@
-#include "Net.h"
+#include "UdpInternal.h"
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -59,6 +61,10 @@ public:
         Check(net->Initialize(&runtime) && net->Launch(&runtime), "start network worker");
         return net;
     }
+    static void Destroy(Net* net) {
+        net->Release(&runtime);
+        net->Destroy();
+    }
 };
 }
 
@@ -103,12 +109,14 @@ struct Datagram final : Foundation::IUdper {
     UInt16 Sender = 0;
     std::vector<std::string> Messages;
     bool CloseOnReceive = false;
+    std::function<void()> Received;
 
     void OnReceive(const std::string& ip, UInt16 port, const void* bytes, int size) override {
         Check(Owner == std::this_thread::get_id() && _Pipe && !Closed, "UDP receive thread/lifetime");
         Check(ip == Loopback && port && size >= 0 && (!size || bytes), "UDP source or payload");
         Sender = port;
         Messages.emplace_back(size ? static_cast<const char*>(bytes) : "", size);
+        if (Received) Received();
         if (CloseOnReceive) {
             Close();
             Close();
@@ -120,6 +128,90 @@ struct Datagram final : Foundation::IUdper {
         ++Closed;
     }
 };
+
+// Observe the worker publication directly. No sleeps or Update calls can
+// mistake a later socket read for the snapshot already available to Resume.
+template<class Socket>
+auto& PipeOf(Socket& socket) {
+    Check(socket._Pipe != nullptr, "missing test pipe");
+    return *static_cast<Foundation::Udp::Pipe*>(socket._Pipe);
+}
+
+template<class Socket>
+void Buffered(Socket& socket, unsigned count) {
+    auto& pipe = PipeOf(socket);
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (pipe.InCount.load() < count) {
+        Check(!pipe.Finished && std::chrono::steady_clock::now() < deadline,
+              "worker did not buffer completed messages while paused");
+        std::this_thread::yield();
+    }
+}
+
+void VerifyDatagramResume(Peers peers) {
+    Datagram a, b;
+    Check(peers.Server.LaunchUdper(&a, Loopback, 0) && peers.Server.LaunchUdper(&b, Loopback, 0),
+          "launch paused datagram pair");
+    b.Pause();
+    b.Pause();
+    std::vector<std::string> expected;
+    for (int n = 0; n < 24; ++n) {
+        expected.push_back(n ? std::to_string(n) : "");
+        const auto& data = expected.back();
+        Check(a.Send(Loopback, b.LocalPort(), data.data(), int(data.size())), "paused datagram input");
+        Buffered(b, n + 1);
+    }
+    Check(b.Send(Loopback, a.LocalPort(), "out", 3), "paused datagram output");
+    peers.Wait([&] { return !a.Messages.empty(); }, "paused sender stalled");
+    Check(a.Messages.front() == "out" && b.Messages.empty(), "pause affected wrong direction");
+    b.Received = [&] {
+        if (b.Messages.size() == 1) {
+            Check(a.Send(Loopback, b.LocalPort(), "later", 5), "new datagram during resume");
+            Buffered(b, unsigned(expected.size()));
+            peers.Server.EarlyUpdate(&runtime);
+            Check(b.Messages.size() == 1, "nested update entered resume");
+        }
+    };
+    b.Resume();
+    Check(b.Messages == expected && PipeOf(b).InCount == 1, "resume did not drain exactly the UDP snapshot");
+    peers.Wait([&] { return b.Messages.size() == expected.size() + 1; }, "late datagram missing");
+    Check(b.Messages.back() == "later", "late datagram out of order");
+    a.Pause();
+    b.Pause();
+    Check(b.Send(Loopback, a.LocalPort(), "a1", 2), "send a1");
+    Buffered(a, 1);
+    Check(b.Send(Loopback, a.LocalPort(), "a2", 2) && a.Send(Loopback, b.LocalPort(), "b1", 2),
+          "send a2/b1");
+    Buffered(a, 2);
+    Buffered(b, 1);
+    bool inside = false;
+    std::vector<std::string> sequence;
+    a.Received = [&] {
+        Check(!inside, "recursive A");
+        inside = true;
+        sequence.push_back(a.Messages.back());
+        if (sequence.size() == 1) {
+            a.Pause();
+            b.Resume();
+        }
+        inside = false;
+    };
+    b.Received = [&] {
+        Check(!inside, "recursive B");
+        inside = true;
+        sequence.push_back(b.Messages.back());
+        Check(b.Send(Loopback, a.LocalPort(), "a3", 2), "late a3");
+        Buffered(a, 2);
+        a.Resume();
+        inside = false;
+    };
+    a.Resume();
+    Check(sequence == std::vector<std::string>{"a1", "b1", "a2"} && PipeOf(a).InCount == 1,
+          "cross-resume lost the unfinished snapshot or chased later arrivals");
+    a.Close();
+    b.Close();
+    peers.Wait([&] { return a.Closed && b.Closed; }, "close paused datagram pair");
+}
 
 void VerifyNativePeer(Peers peers, Datagram& target) {
     SocketHandle raw = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -184,6 +276,7 @@ struct Session final : Foundation::IReliableUdper {
     enum Action { Normal, CloseConnected, CloseReceive, DeleteConnected, DeleteReceive, DeleteClosed };
     Trace& T;
     Action Mode;
+    std::function<void()> Received;
     explicit Session(Trace& trace, Action action = Normal) : T(trace), Mode(action) {}
     ~Session() override { ++T.Destroyed; }
 
@@ -205,6 +298,7 @@ struct Session final : Foundation::IReliableUdper {
               "receive thread/lifetime");
         Check(data && size > 0, "invalid reliable message");
         T.Messages.emplace_back(static_cast<const char*>(data), size);
+        if (Received) Received();
         if (Mode == CloseReceive) Shut();
         if (Mode == DeleteReceive) delete this;
     }
@@ -268,6 +362,149 @@ void Disconnect(Peers peers, Session& a, Session& b) {
     peers.Wait([&] { return !a._Pipe && !b._Pipe; }, "disconnect did not reach both endpoints");
     Check(a.T.Connected == a.T.Closed && b.T.Connected == b.T.Closed && !a.T.Failed && !b.T.Failed,
           "reliable terminal counts");
+}
+
+void VerifyReliableResume(Peers peers) {
+    Listener listener;
+    Listen(peers, listener);
+    Trace ta, tb, tx, ty;
+    Session a(ta), b(tb), x(tx), y(ty);
+    Connect(peers, listener, a, x);
+    Connect(peers, listener, b, y);
+    // Choose the actual non-head pipe, independent of the last polling round.
+    const bool xFirst = PipeOf(x).Port.Pipes == &PipeOf(x);
+    Session& first = xFirst ? x : y;
+    Session& target = xFirst ? y : x;
+    Session& sender = xFirst ? b : a;
+    Session& other = xFirst ? a : b;
+    first.Pause();
+    target.Pause();
+    Check(other.Send("side", 4), "parallel send");
+    std::vector<std::string> expected;
+    for (int i = 0; i < 48; ++i) {
+        expected.push_back(i == 19 ? std::string(65536, 'f') : std::to_string(i));
+        Check(sender.Send(expected.back().data(), int(expected.back().size())), "reliable snapshot send");
+    }
+    Buffered(first, 1);
+    Buffered(target, unsigned(expected.size()));
+    Check(target.Send("back", 4), "paused reliable output");
+    peers.Wait([&] { return !sender.T.Messages.empty(); }, "paused reliable send stalled", false);
+    Check(sender.T.Messages.front() == "back" && first.T.Messages.empty() && target.T.Messages.empty(),
+          "paused reliable direction");
+    Check(PipeOf(target).Port.Pipes == &PipeOf(first), "non-head test setup");
+    int depth = 0;
+    target.Received = [&] {
+        Check(++depth == 1, "recursive reliable callback");
+        const auto n = target.T.Messages.size();
+        if (n == 2) target.Pause();
+        if (n == 3) { --depth; throw std::runtime_error("intentional receive exception"); }
+        if (n > 3) {
+            target.Pause();
+            target.Resume();
+            target.Resume();
+        }
+        --depth;
+    };
+    target.Resume();
+    Check(target.T.Messages.size() == 2 && PipeOf(target).InCount == 46, "second pause ignored");
+    bool threw = false;
+    try { target.Resume(); } catch (const std::runtime_error&) { threw = true; }
+    Check(threw && target.T.Messages.size() == 3 && PipeOf(target).InCount == 45,
+          "exception lost or over-consumed the snapshot");
+    target.Resume();
+    Check(target.T.Messages == expected && !PipeOf(target).InCount && !depth,
+          "reliable Resume stopped at poll limit, reordered or duplicated");
+    Check(first.T.Messages.empty() && first.IsConnected() && PipeOf(target).Port.Pipes == &PipeOf(first),
+          "resume touched another pipe or rotated the endpoint");
+    target.Pause();
+    Check(sender.Send("close", 5) && sender.Send("skip", 4), "close snapshot send");
+    Buffered(target, 2);
+    sender.Shut();
+    const auto end = std::chrono::steady_clock::now() + 5s;
+    while (!PipeOf(target).Finished) {
+        Check(std::chrono::steady_clock::now() < end, "worker did not see remote close");
+        std::this_thread::yield();
+    }
+    target.Received = {};
+    target.Mode = Session::CloseReceive;
+    target.Resume();
+    Check(target.T.Messages.size() == expected.size() + 1 && !target.T.Closed && first.IsConnected(),
+          "close did not interrupt non-head delivery");
+    peers.Wait([&] { return target.T.Closed && sender.T.Closed; }, "close terminal missing");
+    first.Resume();
+    Check(first.T.Messages == std::vector<std::string>{"side"}, "head session damaged by resume");
+    first.Pause();
+    Check(other.Send("pending", 7), "paused disconnect send");
+    Buffered(first, 1);
+    Disconnect(peers, other, first);
+    Check(first.T.Messages.size() == 1, "paused disconnect delivered data");
+    Trace disposable;
+    auto* doomed = new Session(disposable, Session::DeleteReceive);
+    Connect(peers, listener, sender, *doomed);
+    doomed->Pause();
+    Check(sender.Send("one", 3) && sender.Send("two", 3), "resume target deletion sends");
+    Buffered(*doomed, 2);
+    doomed->Resume();
+    Check(disposable.Destroyed == 1 && disposable.Messages == std::vector<std::string>{"one"},
+          "target deletion did not stop resume");
+    peers.Wait([&] { return !sender._Pipe; }, "remote close after target deletion");
+    listener.Release();
+}
+
+void VerifyPausedCredit(Peers peers) {
+    using namespace Foundation::Udp;
+    Listener listener;
+    Listen(peers, listener);
+    Trace tx, rx, tx2, rx2;
+    Session sender(tx), live(rx), sender2(tx2), paused(rx2);
+    Connect(peers, listener, sender, live);
+    Connect(peers, listener, sender2, paused);
+    auto& port = PipeOf(live).Port;
+    auto& budget = port.Owner.Receiving;
+    Check(!budget.load(), "receive budget already in use");
+    const std::string large(MaxMessage, 'r');
+    {
+        // Isolated rings share the actual instance budget but are never
+        // published to the worker. Fill them deterministically instead of
+        // assuming 32 MiB of raw datagrams can cross a socket without loss.
+        Pipe first(port, {}, 0), second(port, {}, 0);
+        first.Pause();
+        second.Pause();
+        const auto from = Address(sender.LocalPort());
+        for (auto* p : {&first, &second}) {
+            while (p->Offer(from, large.data(), EndpointIo::MaxDatagram)) {}
+        }
+        constexpr unsigned charge = sizeof(Message) + EndpointIo::MaxDatagram;
+        constexpr unsigned reserve = 16 * (sizeof(Message) + MaxMessage);
+        Check(first.InCount == 256 && second.InCount == (MaxBytes - reserve) / charge - 256,
+              "paused queue capacity or shared credit incorrect");
+        const unsigned initial = budget.load();
+        Check(initial <= MaxBytes - reserve && initial + charge > MaxBytes - reserve,
+              "paused queue reserve accounting");
+        // Active pipes retain all the remaining normal credit.
+        {
+            Pipe active(port, {}, 0);
+            while (active.Offer(from, large.data(), EndpointIo::MaxDatagram)) {}
+            Check(budget.load() <= MaxBytes && budget.load() + charge > MaxBytes,
+                  "active credit shrunk or exceeded the instance limit");
+        }
+        Check(initial == budget.load(), "active credit not released");
+        paused.Pause();
+        Check(sender2.Send(large.data(), MaxMessage), "reliable pressure send");
+        for (unsigned n = 1; n <= 3; ++n) {
+            Check(sender.Send(large.data(), MaxMessage), "live send under pressure");
+            peers.Wait([&] { return rx.Messages.size() == n; }, "active receive starved by paused queues");
+            Check(rx.Messages.back() == large && !PipeOf(paused).InCount && rx2.Messages.empty(),
+                  "active bytes or paused backpressure incorrect");
+        }
+    }
+    Buffered(paused, 1);
+    paused.Resume();
+    Check(rx2.Messages == std::vector<std::string>{large} && !budget.load(),
+          "backpressured reliable message or receive credit lost");
+    Disconnect(peers, sender, live);
+    Disconnect(peers, sender2, paused);
+    listener.Release();
 }
 
 void VerifyReplacement(Peers peers) {
@@ -528,9 +765,11 @@ void VerifyCallbackShutdown(Peers peers) {
     struct Sink final : Foundation::IUdper {
         Net* Network = nullptr;
         int Count = 0;
+        bool Destroy = false;
         void OnReceive(const std::string&, UInt16, const void*, int) override {
             ++Count;
-            Network->Release(&runtime);
+            if (Destroy) Foundation::Foundation::Destroy(Network);
+            else Network->Release(&runtime);
         }
         void OnClosed() override { Check(false, "callback shutdown issued terminal"); }
     } sink;
@@ -542,6 +781,22 @@ void VerifyCallbackShutdown(Peers peers) {
     Peers{peers.Client, *sink.Network}.Wait([&] { return sink.Count != 0; }, "callback shutdown receive");
     Check(sink.Count == 1 && !sink._Pipe, "callback shutdown continued dispatch or left binding");
     delete sink.Network;
+    for (bool destroy : {false, true}) {
+        sink.Count = 0;
+        sink.Destroy = destroy;
+        sink.Network = Foundation::Foundation::Start();
+        Check(sink.Network->LaunchUdper(&sink, Loopback, 0), "resume shutdown setup");
+        const auto port = sink.LocalPort();
+        sink.Pause();
+        for (int i = 1; i <= 2; ++i) {
+            Check(source.Send(Loopback, port, "x", 1), "resume shutdown send");
+            Buffered(sink, i);
+        }
+        sink.Resume();
+        Check(!sink._Pipe && sink.Count == 1, "resume shutdown left bindings or callbacks");
+        if (!destroy) delete sink.Network;
+        CheckPortFree(peers, port);
+    }
 }
 
 void VerifyShutdown(Peers peers) {
@@ -578,6 +833,9 @@ int main() {
     auto* server = Foundation::Foundation::Start();
     Peers peers{*client, *server};
     VerifyDatagrams(peers);
+    VerifyDatagramResume(peers);
+    VerifyReliableResume(peers);
+    VerifyPausedCredit(peers);
     std::puts("PASS UDP binary and empty datagrams, endpoint identity and close");
     VerifyReplacement(peers);
     VerifyIdleReplacement(peers);
