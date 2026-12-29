@@ -138,6 +138,72 @@ void CheckGroupOwner(Foundation::TaskManager& tasks, TestFoundation& foundation)
     }
 }
 
+// Keep the barrier and capture count alive through Release on test failure.
+struct DispatchTrace {
+    std::atomic<bool> Ready{false};
+    int Pending = 0;
+    bool Called = false;
+};
+
+struct RevokedSummary {
+    DispatchTrace& Trace;
+    explicit RevokedSummary(DispatchTrace& trace) : Trace(trace) { ++Trace.Pending; }
+    RevokedSummary(const RevokedSummary& other) : RevokedSummary(other.Trace) {}
+    ~RevokedSummary() { --Trace.Pending; }
+    void operator()(bool, int, int) const { Trace.Called = true; }
+};
+
+void CheckFairDispatch(Foundation::TaskManager& tasks, TestFoundation& foundation,
+                       DispatchTrace& trace) {
+    constexpr int pairs = 6;
+    const auto owner = tasks.RegisterTaskOwner();
+    const auto revoked = tasks.RegisterTaskOwner();
+    const auto thread = std::this_thread::get_id();
+    const Foundation::TaskSubmitOptions serial{owner, Foundation::eTaskExecutionType::Serialized, 31};
+    int items = 0, groups = 0;
+    bool invalid = false;
+    for (int i = 0; i < pairs; ++i) {
+        Check(tasks.SubmitTask(serial, [](Int64&, auto&) { return true; },
+            [&, i](const auto&, bool ok, const auto&) {
+                invalid |= !ok || i != items || std::this_thread::get_id() != thread;
+                ++items;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }).Accepted(), "Fairness task rejected");
+        auto* empty = tasks.CreateTaskGroup();
+        Check(empty && empty->SetTasksAllCompletedCallback([&, i](bool ok, int passed, int failed) {
+            invalid |= !ok || passed || failed || i != groups || std::this_thread::get_id() != thread;
+            ++groups;
+            if (!i) tasks.UnregisterTaskOwner(revoked);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }) && empty->Start({owner}).Accepted(), "Fairness empty group rejected");
+    }
+    auto* suppressed = tasks.CreateTaskGroup();
+    Check(suppressed && suppressed->SetTasksAllCompletedCallback(RevokedSummary(trace))
+          && suppressed->Start({revoked}).Accepted(), "Revocable empty group rejected");
+    Check(trace.Pending == 1, "Missing queued summary");
+    // The same-key barrier runs after every preceding result has been queued.
+    Check(tasks.SubmitTask(serial, [&trace](Int64&, auto&) { trace.Ready = true; return true; }, {}).Accepted(),
+          "Fairness barrier rejected");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!trace.Ready && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    Check(trace.Ready, "Fairness barrier timed out");
+    // Each callback exhausts the budget. Choosing the same queue first on
+    // every Update starves the other, even with an alternating inner loop.
+    Check(tasks.SetCompletionBudgetMicroseconds(1), "Fairness budget rejected");
+    for (int i = 1; i <= pairs; ++i) {
+        tasks.Update(&foundation);
+        Check(items + groups == 2 * i - 1, "Dispatch exceeded the one-callback budget");
+        tasks.Update(&foundation);
+        Check(items == i && groups == i, "One completion queue starved across Updates");
+    }
+    Check(tasks.SetCompletionBudgetMicroseconds(1000), "Fairness budget restoration failed");
+    tasks.Update(&foundation);
+    tasks.Update(&foundation);
+    Check(!invalid, "Completion order or thread changed");
+    Check(!trace.Called && !trace.Pending, "Revoked summary delivered or retained until shutdown");
+    tasks.UnregisterTaskOwner(owner);
+}
+
 void CheckShutdown(Foundation::TaskManager& tasks, TestFoundation& foundation) {
     for (int round = 0; round < 64; ++round) {
         Check(tasks.Initialize(&foundation) && tasks.Launch(&foundation), "Worker restart failed");
@@ -183,6 +249,7 @@ int RunChecks() {
     TestFoundation foundation;
     Foundation::TaskManager tasks;
     SerialTrace serialTrace;
+    DispatchTrace dispatchTrace;
     try {
         Check(tasks.Initialize(&foundation), "Initialize failed");
         Check(tasks.Launch(&foundation), "Launch failed");
@@ -244,9 +311,10 @@ int RunChecks() {
         tasks.UnregisterTaskOwner(options._OwnerId);
         CheckGroupOwner(tasks, foundation);
         CheckSerialAffinity(tasks, foundation, serialTrace);
+        CheckFairDispatch(tasks, foundation, dispatchTrace);
         CheckInternalRelease(tasks, foundation);
         CheckShutdown(tasks, foundation);
-        std::cout << "Task budgets, Update dispatch, same-key affinity/order and 64 shutdown cycles passed\n";
+        std::cout << "Task budgets, fair dispatch, owner revocation, same-key affinity/order and 64 shutdown cycles passed\n";
         return 0;
     } catch (const std::exception& error) {
         tasks.Release(&foundation);

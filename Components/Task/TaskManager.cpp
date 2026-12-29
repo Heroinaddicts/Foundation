@@ -107,6 +107,7 @@ namespace Foundation {
         _NextOwnerId = 1;
         _AcceptingTasks = false;
         _SilentShutdown = false;
+        _PreferEmptyGroup = false;
         _CompletionBudgetMicroseconds = 1000;
         return true;
     }
@@ -205,7 +206,10 @@ namespace Foundation {
             {
                 std::lock_guard<std::mutex> lock(_Mutex);
                 if (!_AcceptingTasks) break;
-                if (_FirstCompleted) {
+                // Alternate the two FIFOs even when one callback consumes
+                // the entire Update budget. An idle queue never blocks work.
+                if (_FirstCompleted && (!_PreferEmptyGroup || _CompletedTaskGroups.empty())) {
+                    _PreferEmptyGroup = true;
                     task = _FirstCompleted;
                     _FirstCompleted = task->_NextCompleted;
                     if (!_FirstCompleted) _LastCompleted = nullptr;
@@ -213,6 +217,7 @@ namespace Foundation {
                     invokeCallback = IsOwnerActiveLocked(task->_OwnerId);
                 }
                 else if (!_CompletedTaskGroups.empty()) {
+                    _PreferEmptyGroup = false;
                     completedGroup = _CompletedTaskGroups.front();
                     _CompletedTaskGroups.pop_front();
                     if (completedGroup) {

@@ -71,6 +71,7 @@ namespace Foundation {
         int _WorkerCount = 0;
         bool _AcceptingTasks = false;
         bool _SilentShutdown = false;
+        bool _PreferEmptyGroup = false;
         FoundationApi* _Foundation = nullptr;
         // Only the Update thread reads or changes this budget.
         UInt64 _CompletionBudgetMicroseconds = 1000;
