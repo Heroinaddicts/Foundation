@@ -10,6 +10,7 @@ namespace Foundation::Udp {
     using Queue = FoundationUtils::SafeQueue::SpscQueue<T, Size, 0>;
 
     constexpr int MaxMessage = 65536;
+    constexpr int ReceiveSlots = 256;
     constexpr unsigned MaxEndpoints = 128;
     constexpr unsigned MaxFixedSessions = 512;
     constexpr unsigned MaxBytes = 32 * 1024 * 1024;
@@ -57,7 +58,7 @@ namespace Foundation::Udp {
         std::atomic<bool> Closing{false}, Ready{false}, Finished{false};
         Queue<Message*, 256> Out;
         FoundationUtils::XBuffer Recv{0, 4096};
-        Queue<Received, 256> In;
+        Queue<Received, ReceiveSlots> In;
         std::atomic<unsigned> InCount{0};
 
         Pipe(Endpoint& ep, const sockaddr_in& addr, Id listener,
@@ -74,6 +75,9 @@ namespace Foundation::Udp {
         bool Enqueue(const sockaddr_in& to, const void* data, int size);
         unsigned ReceiveLimit() const;
         bool Offer(const sockaddr_in& from, const void* data, int size);
+        // Worker only. Pair a successful reservation with the actual KCP result.
+        char* ReserveMessage(int size);
+        bool FinishMessage(int size, int received);
         UInt16 LocalPort() const override;
         std::string RemoteIp() const override;
         int RemotePort() const override { return ntohs(Remote.sin_port); }

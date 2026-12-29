@@ -76,11 +76,18 @@ namespace FoundationUtils {
         // read can defer relocation (nullptr) without blocking the I/O thread.
         // No other write or destruction until the operation has completed.
         char* ReserveWrite(int len) {
+            return ReserveWriteGrowing(len, 0);
+        }
+
+        // Same reservation and pinning contract. Only when growth is needed,
+        // try doubling the allocation up to growthLimit. This hint never
+        // increases the writable span or restricts a larger required append.
+        char* ReserveWriteGrowing(int len, int growthLimit) {
             if (len <= 0 || _Reserved) std::terminate();
             const auto write = _WriteIndex.load(std::memory_order_relaxed);
             if (len > _Size - static_cast<int>(write - _Base)) {
                 if (!_ReadLock.TryLock()) return nullptr;
-                MakeRoom(len);
+                MakeRoom(len, growthLimit);
                 _ReadLock.Unlock();
             }
             _Reserved = len;
@@ -138,7 +145,7 @@ namespace FoundationUtils {
 
     private:
         // Called only with the reader excluded. Copy just the unread suffix.
-        void MakeRoom(int len) {
+        void MakeRoom(int len, int growthLimit = 0) {
             const auto read = _ReadIndex.load(std::memory_order_relaxed);
             const int left = static_cast<int>(_WriteIndex.load(std::memory_order_relaxed) - read);
             const auto maximum = (std::numeric_limits<int>::max)();
@@ -148,6 +155,11 @@ namespace FoundationUtils {
                 const std::int64_t step = _Capacity;
                 const auto steps = (needed - _Size + step - 1) / step;
                 const int next = static_cast<int>((std::min<std::int64_t>)(maximum, _Size + steps * step));
+                if (growthLimit > next) {
+                    const int target = static_cast<int>((std::min<std::int64_t>)(growthLimit, 2LL * _Size));
+                    if (target > next && Resize(target, read, left)) return;
+                    // A failed speculative allocation leaves the old bytes intact.
+                }
                 if (!Resize(next, read, left)) std::terminate();
                 return;
             }

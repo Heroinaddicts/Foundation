@@ -1,6 +1,8 @@
 #include "UdpInternal.h"
 
 #include <chrono>
+#include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -492,6 +494,59 @@ void VerifyReliableResume(Peers peers) {
     listener.Release();
 }
 
+void VerifyPausedGrowth(Net& net) {
+    using namespace Foundation::Udp;
+    // Exclusive test pipe, never published to the worker. Exercise the real
+    // reserve/commit and dispatch paths without timing a 16 MiB socket burst.
+    State state(net);
+    Endpoint endpoint(state, 0, Mode::Client, {});
+    Trace trace;
+    Session sink(trace);
+    Pipe pipe(endpoint, {}, 0);
+    pipe.Bind(nullptr, &sink);
+    pipe.Connected = true;
+    trace.Connected = 1;
+    sink.Pause();
+    Check(!pipe.Recv.GetData(), "idle reliable pipe allocated a payload buffer");
+    constexpr unsigned count = 256;
+    const unsigned charge = Message::Charge(MaxMessage);
+    unsigned moves = 0;
+    std::uint64_t copied = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        // Resize allocates before freeing. With no reader, a new base
+        // means exactly the old unread prefix had to be copied.
+        const auto base = reinterpret_cast<std::uintptr_t>(pipe.Recv.GetData());
+        char* tail = pipe.ReserveMessage(MaxMessage);
+        Check(tail != nullptr, "reliable burst reservation failed");
+        if (i && base != reinterpret_cast<std::uintptr_t>(pipe.Recv.GetData())) {
+            ++moves;
+            copied += pipe.Recv.GetDataSize();
+        }
+        std::memset(tail, i, MaxMessage);
+        Check(pipe.FinishMessage(MaxMessage, MaxMessage), "reliable burst commit failed");
+        Check(pipe.InCount == i + 1 && state.Receiving == (i + 1) * charge,
+              "reserved capacity counted as received data");
+    }
+    std::printf("Reliable burst: %u relocations, %llu copied bytes\n", moves,
+                static_cast<unsigned long long>(copied));
+    Check(moves <= 8 && copied <= count * MaxMessage, "reliable burst growth copied too much");
+    state.DeliverMessages(pipe, UINT64_MAX);
+    Check(trace.Messages.empty() && pipe.InCount == count, "paused burst escaped");
+    sink.Resume();
+    for (unsigned i = 0; i < count; i += DispatchBatch) {
+        state.DeliverMessages(pipe, UINT64_MAX);
+        Check(trace.Messages.size() == i + DispatchBatch
+              && state.Receiving == (count - i - DispatchBatch) * charge, "burst batch or credit mismatch");
+        for (unsigned j = i; j < i + DispatchBatch; ++j)
+            Check(trace.Messages[j] == std::string(MaxMessage, static_cast<char>(j)), "burst order or data");
+    }
+    Check(!pipe.InCount && !pipe.Recv.GetDataSize(), "burst did not drain");
+    pipe.Recv.Trim(MaxMessage);
+    Check(!pipe.Recv.GetData(), "burst allocation retained after trim");
+    Check(pipe.ReserveMessage(8) && !pipe.FinishMessage(8, 7) && !state.Receiving
+          && !pipe.InCount && !pipe.Recv.GetDataSize(), "short receive leaked credit or bytes");
+}
+
 void VerifyPausedCredit(Peers peers) {
     using namespace Foundation::Udp;
     Listener listener;
@@ -883,6 +938,7 @@ int main() {
     auto* client = Foundation::Foundation::Start();
     auto* server = Foundation::Foundation::Start();
     Peers peers{*client, *server};
+    VerifyPausedGrowth(*server);
     VerifyDatagrams(peers);
     VerifyDatagramResume(peers);
     VerifyReliableResume(peers);

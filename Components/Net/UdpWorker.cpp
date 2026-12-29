@@ -85,7 +85,7 @@ namespace Foundation::Udp {
     }
 
     bool Pipe::Offer(const sockaddr_in& from, const void* data, int size) {
-        if (Port.Type != Mode::Datagram || Closing || InCount >= 256) return false;
+        if (Port.Type != Mode::Datagram || Closing || InCount >= ReceiveSlots) return false;
         auto* block = Message::Allocate(Port.Owner.Receiving, size, from, ReceiveLimit());
         if (!block) return false;
         if (size) std::memcpy(block->Data(), data, size);
@@ -93,6 +93,29 @@ namespace Foundation::Udp {
             Message::Free(Port.Owner.Receiving, block);
             return false;
         }
+        ++InCount;
+        return true;
+    }
+
+    char* Pipe::ReserveMessage(int size) {
+        auto& budget = Port.Owner.Receiving;
+        if (!Message::Reserve(budget, size, ReceiveLimit())) return nullptr;
+        // Charge only the message. Avoid recopying a paused backlog for
+        // every append, without preallocating payloads for idle pipes.
+        char* tail = Recv.ReserveWriteGrowing(size, ReceiveSlots * MaxMessage);
+        if (!tail) budget.fetch_sub(Message::Charge(size));
+        return tail;
+    }
+
+    bool Pipe::FinishMessage(int size, int received) {
+        if (received != size) {
+            Recv.CommitWrite(0);
+            Port.Owner.Receiving.fetch_sub(Message::Charge(size));
+            return false;
+        }
+        Recv.CommitWrite(size);
+        // InCount bounds this single producer before KCP releases the message.
+        if (!In.TryPush({.Size = size})) std::terminate();
         ++InCount;
         return true;
     }
@@ -193,26 +216,13 @@ namespace Foundation::Udp {
             // Avoid retaining a paused burst's peak allocation on every idle pipe.
             Channel.Recv.Trim(MaxMessage);
             // Do not remove a reliable message until its destination has credit.
-            for (unsigned i = 0; i < 32 && Channel.InCount < 256; ++i) {
+            for (unsigned i = 0; i < 32 && Channel.InCount < ReceiveSlots; ++i) {
                 const int size = ikcp_peeksize(Protocol);
                 if (size < 0) break;
                 if (!size || size > MaxMessage) return false;
-                auto& budget = ep.Owner.Receiving;
-                if (!Message::Reserve(budget, size, Channel.ReceiveLimit())) break;
-                char* tail = Channel.Recv.ReserveWrite(size);
-                if (!tail) {
-                    budget.fetch_sub(Message::Charge(size));
-                    break; // A callback pins the prefix. Leave this message inside KCP.
-                }
-                if (ikcp_recv(Protocol, tail, size) != size) {
-                    Channel.Recv.CommitWrite(0);
-                    budget.fetch_sub(Message::Charge(size));
-                    return false;
-                }
-                Channel.Recv.CommitWrite(size);
-                // InCount bounds this single producer before KCP releases the message.
-                if (!Channel.In.TryPush({.Size = size})) std::terminate();
-                ++Channel.InCount;
+                char* tail = Channel.ReserveMessage(size);
+                if (!tail) break; // No credit or a pinned prefix. Leave the message in KCP.
+                if (!Channel.FinishMessage(size, ikcp_recv(Protocol, tail, size))) return false;
             }
             return true;
         }

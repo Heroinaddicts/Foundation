@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -112,6 +113,25 @@ namespace {
         Check(buffer.GetDataSize() == 1 && *buffer.GetData() == 'z', "reuse after trim");
     }
 
+    void CheckGrowthLimit() {
+        XBuffer buffer(8, 1);
+        buffer.Write("12345678", 8, __FILE__, __LINE__);
+        auto* tail = buffer.ReserveWriteGrowing(1, 12);
+        Check(tail != nullptr, "bounded growth failed");
+        *tail = '9';
+        buffer.CommitWrite(1);
+        const auto base = reinterpret_cast<std::uintptr_t>(buffer.GetData());
+        buffer.Write("abc", 3, __FILE__, __LINE__);
+        Check(reinterpret_cast<std::uintptr_t>(buffer.GetData()) == base, "missing growth headroom");
+        tail = buffer.ReserveWriteGrowing(1, 12);
+        Check(tail && reinterpret_cast<std::uintptr_t>(buffer.GetData()) != base,
+              "growth exceeded its hint or blocked a larger append");
+        *tail = 'd';
+        buffer.CommitWrite(1);
+        Check(buffer.GetDataSize() == 13 && !std::memcmp(buffer.GetData(), "123456789abcd", 13),
+              "growth published the wrong span");
+    }
+
     // The prefix makes the tail too short. Either compact in place or grow,
     // racing exactly one read against exactly one write on each fresh buffer.
     void CheckRelocation(int prefix) {
@@ -163,6 +183,7 @@ int main() {
     CheckRead();
     CheckAppendDuringRead();
     CheckDirectInput();
+    CheckGrowthLimit();
     CheckRelocation(4096);
     CheckRelocation(1024);
     std::puts("XBufferChecks passed");

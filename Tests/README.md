@@ -19,6 +19,19 @@ root, run identifier and generation. The strings only need to live through
 that call. Without arguments the defaults remain `Dump`, `unmanaged`
 and `unknown`. Both checks verify directory creation without raising a crash.
 
+## Scheduler and network checks
+
+Configure `Tests/SafeThreadChecks` and `Tests/NetChecks` in separate private build
+directories. Build each with `cmake --build <dir> --config Release -j1` and run
+`ctest --test-dir <dir> -C Release --no-tests=error --output-on-failure`.
+
+- `TaskCompletionBudget` queues serial results and empty groups together, exhausts
+  the budget on each callback and checks both queues advance across Updates.
+  Owner revocation must suppress pending notifications.
+- `UdpChecks` fills an isolated reliable pipe with 256 maximum-size messages.
+  It measures buffer relocations and copied bytes, checks credit and ordered
+  delivery, then exercises real loopback connections under shared backpressure.
+
 ## macOS ownership and task checks
 
 Use the same shell for both ownership checks. Keep the executable until the optional dynamic-library run finishes. A private directory also keeps compiler-generated debug symbols out of `Tests/`.
