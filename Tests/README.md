@@ -2,6 +2,31 @@
 
 Run these commands from the Foundation root. Use a fresh directory for each run and remove only the files created by that run after reviewing the results.
 
+## Windows vcpkg host tool
+
+Run [VcpkgHostChecks](VcpkgHostChecks/CMakeLists.txt) in a native Windows
+developer shell with a fresh private build directory. The executable stands
+in for Git and vcpkg. Each case uses its own checkout, bootstrap script and
+cache markers. The fixture never fetches packages or runs a real installation.
+
+```powershell
+cmake -S Tests/VcpkgHostChecks -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build $build -j1
+ctest --test-dir $build -C Release -j1 --no-tests=error --output-on-failure
+```
+
+The initial target triplet is `arm64-windows` regardless of the host. On x86
+and x64 hosts a copy of the fixture with an ARM64 PE machine field exercises the
+failed launch, rebuild, reprobe and rollback paths. Other cases cover reuse,
+initial bootstrap, ordinary version errors, truncated files, disabled installs
+and preservation of nonempty directories with missing Git metadata.
+
+With a working vcpkg, a foreign executable in `downloads/tools/*/*.exe` selects
+`downloads-host-<host>` in the same checkout for the install command alone.
+The fixture switches the target to `x64-windows` on the second configure and
+checks the same directory is reused. Native tools, nested target files and
+explicit `VCPKG_DOWNLOADS` environment or CMake settings keep their paths.
+
 ## Crash artifact settings
 
 Configure the [two dump settings checks](DumpSettings/CMakeLists.txt) in a private directory. The following commands use a POSIX shell.

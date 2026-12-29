@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.21)
+project(FoundationVcpkgHostChecks LANGUAGES CXX)
+if(NOT CMAKE_HOST_WIN32 OR CMAKE_CROSSCOMPILING)
+    message(FATAL_ERROR "Build this offline fixture with a native Windows compiler.")
+endif()
+
+enable_testing()
+add_executable(HostTool HostTool.cpp)
+target_compile_features(HostTool PRIVATE cxx_std_17)
+set(cases reuse missing version_error invalid off no_checkout cached_native)
+cmake_host_system_information(RESULT host QUERY OS_PLATFORM)
+string(TOLOWER "${host}" host)
+if(host MATCHES "^(x64|amd64|x86_64|x86|i[3-6]86)$")
+    list(APPEND cases foreign bootstrap_error probe_error no_output cached_foreign custom_env custom_cmake)
+endif()
+foreach(scenario IN LISTS cases)
+    add_test(NAME VcpkgHost.${scenario}
+        COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:HostTool>" "-DCASE=${scenario}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/Check.cmake")
+endforeach()

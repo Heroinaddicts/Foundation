@@ -215,6 +215,130 @@ function(FoundationRunThirdPartyCommand description)
     endif()
 endfunction()
 
+function(_foundation_windows_host outHost)
+    cmake_host_system_information(RESULT processor QUERY OS_PLATFORM)
+    string(TOLOWER "${processor}" cpu)
+    if(cpu MATCHES "^(amd64|x86_64|x64)$")
+        set(cpu x64)
+    elseif(cpu MATCHES "^(x86|i[3-6]86)$")
+        set(cpu x86)
+    endif()
+    set(${outHost} "${cpu}" PARENT_SCOPE)
+endfunction()
+
+# A failed CreateProcess can report only "unknown error". Require positive
+# evidence from the PE header before replacing a tool. Do not infer Windows
+# emulation support from the target triplet or reject a runnable binary.
+function(_foundation_foreign_windows_tool tool host outMachine)
+    set(${outMachine} "" PARENT_SCOPE)
+    if(NOT host MATCHES "^(x64|x86)$" OR IS_SYMLINK "${tool}" OR NOT EXISTS "${tool}")
+        return()
+    endif()
+    file(SIZE "${tool}" size)
+    if(size LESS 64)
+        return()
+    endif()
+    file(READ "${tool}" magic LIMIT 2 HEX)
+    file(READ "${tool}" pointer OFFSET 60 LIMIT 4 HEX)
+    if(NOT magic STREQUAL "4d5a" OR NOT pointer MATCHES "^(..)(..)(..)(..)$")
+        return()
+    endif()
+    math(EXPR offset "0x${CMAKE_MATCH_4}${CMAKE_MATCH_3}${CMAKE_MATCH_2}${CMAKE_MATCH_1}")
+    math(EXPR end "${offset} + 24")
+    if(offset LESS 64 OR end GREATER size)
+        return()
+    endif()
+    file(READ "${tool}" header OFFSET ${offset} LIMIT 6 HEX)
+    if(header STREQUAL "5045000064aa")
+        set(${outMachine} "ARM64 (0xAA64)" PARENT_SCOPE)
+    elseif(header STREQUAL "50450000c401")
+        set(${outMachine} "ARM (0x01C4)" PARENT_SCOPE)
+    elseif(host STREQUAL "x86" AND header STREQUAL "504500006486")
+        set(${outMachine} "AMD64 (0x8664)" PARENT_SCOPE)
+    endif()
+endfunction()
+
+function(_foundation_probe_vcpkg tool outResult outLog)
+    execute_process(COMMAND "${tool}" version TIMEOUT 30
+        RESULT_VARIABLE result OUTPUT_VARIABLE log ERROR_VARIABLE log)
+    set(${outResult} "${result}" PARENT_SCOPE)
+    set(${outLog} "${log}" PARENT_SCOPE)
+endfunction()
+
+# Called under FoundationInstallThirdParty's checkout/install lock.
+function(_foundation_ensure_windows_vcpkg tool)
+    _foundation_windows_host(host)
+    set(context "Foundation vcpkg '${tool}' on Windows host ${host}")
+    set(backup "")
+    if(EXISTS "${tool}" OR IS_SYMLINK "${tool}")
+        _foundation_probe_vcpkg("${tool}" result log)
+        if(result STREQUAL "0")
+            return()
+        endif()
+        set(foreign "")
+        if(NOT result MATCHES "^-?[0-9]+$|timeout" AND NOT IS_DIRECTORY "${tool}")
+            _foundation_foreign_windows_tool("${tool}" "${host}" foreign)
+        endif()
+        if(NOT foreign)
+            message(FATAL_ERROR "${context}: version failed (${result}). Existing tool kept.\n${log}")
+        endif()
+        message(STATUS "${context}: cannot launch ${foreign} (${result}), rebuilding from pinned checkout")
+        string(RANDOM LENGTH 12 id)
+        set(backup "${tool}.${id}.bak")
+        file(RENAME "${tool}" "${backup}" RESULT saved NO_REPLACE)
+        if(NOT saved STREQUAL "0")
+            message(FATAL_ERROR "${context}: cannot preserve original tool: ${saved}")
+        endif()
+    endif()
+
+    # Do not raise a fatal error until the original executable is restored.
+    set(bootstrap "${FOUNDATION_VCPKG_ROOT}/bootstrap-vcpkg.bat")
+    execute_process(COMMAND cmd /d /c call "${bootstrap}" -disableMetrics
+        RESULT_VARIABLE result OUTPUT_VARIABLE log ERROR_VARIABLE log
+        ECHO_OUTPUT_VARIABLE ECHO_ERROR_VARIABLE)
+    set(step "bootstrap '${bootstrap}'")
+    if(result STREQUAL "0")
+        set(step "version after bootstrap")
+        _foundation_probe_vcpkg("${tool}" result log)
+    endif()
+    if(NOT result STREQUAL "0")
+        set(reason "${context}: ${step} failed (${result}).\n${log}")
+        if(backup)
+            file(RENAME "${backup}" "${tool}" RESULT restored)
+            if(NOT restored STREQUAL "0")
+                message(FATAL_ERROR "${reason}\nRestore failed (${restored}). Original saved at '${backup}'.")
+            endif()
+        elseif(EXISTS "${tool}" AND NOT IS_DIRECTORY "${tool}")
+            file(REMOVE "${tool}")
+        endif()
+        message(FATAL_ERROR "${reason}")
+    endif()
+    if(backup)
+        file(REMOVE "${backup}")
+    endif()
+endfunction()
+
+# A restored checkout can have a runnable vcpkg but foreign unpacked tools.
+# Inspect only the executables at the top of each tool, never run them.
+function(_foundation_windows_vcpkg_downloads outDirectory)
+    set(${outDirectory} "${VCPKG_DOWNLOADS}" PARENT_SCOPE)
+    if(DEFINED VCPKG_DOWNLOADS OR NOT IS_DIRECTORY "${FOUNDATION_VCPKG_ROOT}/downloads/tools")
+        return()
+    endif()
+    _foundation_windows_host(host)
+    file(GLOB tools LIST_DIRECTORIES false "${FOUNDATION_VCPKG_ROOT}/downloads/tools/*/*.exe")
+    foreach(tool IN LISTS tools)
+        _foundation_foreign_windows_tool("${tool}" "${host}" foreign)
+        if(foreign)
+            set(downloads "${FOUNDATION_VCPKG_ROOT}/downloads-host-${host}")
+            file(MAKE_DIRECTORY "${downloads}")
+            message(STATUS "Foundation vcpkg: ${foreign} tool '${tool}' on ${host} host. Using '${downloads}'.")
+            set(${outDirectory} "${downloads}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+endfunction()
+
 function(FoundationEnsureVcpkg outExecutable)
     if(NOT FOUNDATION_AUTO_INSTALL_THIRD_PARTY)
         message(FATAL_ERROR "FoundationEnsureVcpkg cannot run when FOUNDATION_AUTO_INSTALL_THIRD_PARTY=OFF.")
@@ -224,7 +348,15 @@ function(FoundationEnsureVcpkg outExecutable)
     find_package(Git REQUIRED)
 
     if(NOT EXISTS "${FOUNDATION_VCPKG_ROOT}/.git")
-        file(REMOVE_RECURSE "${FOUNDATION_VCPKG_ROOT}")
+        # Missing checkout metadata is not permission to erase a tool or
+        # installed packages, especially at a caller-supplied path.
+        file(GLOB contents "${FOUNDATION_VCPKG_ROOT}/*")
+        if(contents)
+            message(FATAL_ERROR
+                "Foundation vcpkg checkout '${FOUNDATION_VCPKG_ROOT}' is missing .git. "
+                "Refusing to replace a nonempty directory. Restore the checkout or select an empty root."
+            )
+        endif()
         FoundationRunThirdPartyCommand(
             "Creating the Foundation vcpkg checkout"
             "${GIT_EXECUTABLE}" init "${FOUNDATION_VCPKG_ROOT}"
@@ -260,12 +392,7 @@ function(FoundationEnsureVcpkg outExecutable)
 
     if(CMAKE_HOST_WIN32)
         set(vcpkgExecutable "${FOUNDATION_VCPKG_ROOT}/vcpkg.exe")
-        if(NOT EXISTS "${vcpkgExecutable}")
-            FoundationRunThirdPartyCommand(
-                "Bootstrapping Foundation vcpkg"
-                cmd /c "${FOUNDATION_VCPKG_ROOT}/bootstrap-vcpkg.bat" -disableMetrics
-            )
-        endif()
+        _foundation_ensure_windows_vcpkg("${vcpkgExecutable}")
     else()
         set(vcpkgExecutable "${FOUNDATION_VCPKG_ROOT}/vcpkg")
         if(NOT EXISTS "${vcpkgExecutable}")
@@ -451,6 +578,12 @@ index 6ad8c7c..5c9b30f 100644
     set(vcpkgBuildEnvironment
         "VCPKG_DEFAULT_BINARY_CACHE=${FOUNDATION_VCPKG_BINARY_CACHE}"
     )
+    if(CMAKE_HOST_WIN32 AND NOT DEFINED ENV{VCPKG_DOWNLOADS})
+        _foundation_windows_vcpkg_downloads(downloads)
+        if(NOT "${downloads}" STREQUAL "")
+            list(APPEND vcpkgBuildEnvironment "VCPKG_DOWNLOADS=${downloads}")
+        endif()
+    endif()
     if(APPLE)
         # Apple Clang treats /usr/local/include as an implicit system search
         # directory.  A developer-installed package there can otherwise win
