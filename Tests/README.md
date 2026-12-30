@@ -2,6 +2,19 @@
 
 Run these commands from the Foundation root. Use a fresh directory for each run and remove only the files created by that run after reviewing the results.
 
+## vcpkg target and prefix selection
+
+[VcpkgTargetChecks](VcpkgTargetChecks/CMakeLists.txt) uses CMake alone. Configure
+with `cmake -S Tests/VcpkgTargetChecks -B <dir> -G Ninja`, then run
+`ctest --test-dir <dir> --no-tests=error --output-on-failure`. No compiler,
+vcpkg installation or download is required.
+
+The checks supply VS platform names and SDK qualifiers, compiler architecture
+IDs, target triples, macOS architectures and explicit triplets. Two consecutive
+configures in the same build directory exercise the package resolver with
+local config files. Automatically discovered Boost components must follow the
+new prefix while caller-provided and unrelated directories stay intact.
+
 ## Windows vcpkg host tool
 
 Run [VcpkgHostChecks](VcpkgHostChecks/CMakeLists.txt) in a native Windows

@@ -135,9 +135,14 @@ set(
 )
 
 function(FoundationDetectVcpkgArchitecture outArchitecture)
-    set(platformArchitecture "${CMAKE_GENERATOR_PLATFORM}")
-    if("${platformArchitecture}" STREQUAL "" AND DEFINED CMAKE_VS_PLATFORM_NAME)
-        set(platformArchitecture "${CMAKE_VS_PLATFORM_NAME}")
+    # VS resolves its actual platform even when -A only specifies an SDK.
+    # The raw generator platform may include ",version=..." qualifiers.
+    set(platformArchitecture "${CMAKE_VS_PLATFORM_NAME}")
+    if(NOT platformArchitecture)
+        string(REGEX REPLACE ",.*$" "" platformArchitecture "${CMAKE_GENERATOR_PLATFORM}")
+        if(platformArchitecture MATCHES "=")
+            set(platformArchitecture "")
+        endif()
     endif()
     if("${platformArchitecture}" STREQUAL "" AND APPLE AND DEFINED CMAKE_OSX_ARCHITECTURES)
         list(LENGTH CMAKE_OSX_ARCHITECTURES architectureCount)
@@ -150,12 +155,19 @@ function(FoundationDetectVcpkgArchitecture outArchitecture)
             set(platformArchitecture "${CMAKE_OSX_ARCHITECTURES}")
         endif()
     endif()
-    if("${platformArchitecture}" STREQUAL "")
-        set(platformArchitecture "${CMAKE_SYSTEM_PROCESSOR}")
-    endif()
-    if("${platformArchitecture}" STREQUAL "")
-        set(platformArchitecture "${CMAKE_HOST_SYSTEM_PROCESSOR}")
-    endif()
+    # Ninja with an MSVC cross environment can report the host processor
+    # even when the compiler emits a different machine type.
+    foreach(source IN ITEMS CMAKE_CXX_COMPILER_TARGET CMAKE_C_COMPILER_TARGET
+                            CMAKE_CXX_COMPILER_ARCHITECTURE_ID CMAKE_C_COMPILER_ARCHITECTURE_ID
+                            CMAKE_SYSTEM_PROCESSOR CMAKE_HOST_SYSTEM_PROCESSOR)
+        if(NOT platformArchitecture AND ${source})
+            set(platformArchitecture "${${source}}")
+            if(source MATCHES "_COMPILER_TARGET$")
+                string(REGEX REPLACE "-.*$" "" platformArchitecture "${platformArchitecture}")
+            endif()
+            break()
+        endif()
+    endforeach()
 
     string(TOLOWER "${platformArchitecture}" normalizedArchitecture)
     if(normalizedArchitecture MATCHES "^(x64|amd64|x86_64)$")
@@ -663,6 +675,21 @@ function(FoundationResolveFoundationThirdParty)
 
     list(PREPEND CMAKE_PREFIX_PATH "${vcpkgPrefix}")
     set(CMAKE_PREFIX_PATH "${CMAKE_PREFIX_PATH}" PARENT_SCOPE)
+    # BoostConfig resolves components through nested find_package calls.
+    # Reset only their auto-discovered entries rooted in our previous prefix.
+    set(previousPrefix "$CACHE{FOUNDATION_VCPKG_PREFIX}")
+    if(previousPrefix AND NOT previousPrefix STREQUAL vcpkgPrefix)
+        get_cmake_property(componentDirs CACHE_VARIABLES)
+        list(FILTER componentDirs INCLUDE REGEX "^boost_.+_DIR$")
+        foreach(entry IN LISTS componentDirs)
+            cmake_path(IS_PREFIX previousPrefix "$CACHE{${entry}}" NORMALIZE wasInPrefix)
+            string(REGEX REPLACE "_DIR$" "" package "${entry}")
+            get_property(help CACHE "${entry}" PROPERTY HELPSTRING)
+            if(wasInPrefix AND help STREQUAL "The directory containing a CMake configuration file for ${package}.")
+                unset(${entry} CACHE)
+            endif()
+        endforeach()
+    endif()
     set(
         FOUNDATION_VCPKG_PREFIX
         "${vcpkgPrefix}"
