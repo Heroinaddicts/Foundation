@@ -306,6 +306,11 @@ namespace Foundation {
         // setup: shell channel/PTY/shell request, SFTP subsystem initialization,
         // or a TCP tunnel's final direct-tcpip channel.
         std::uint32_t _TimeoutMilliseconds = 10000;
+
+        // Prefer delayed zlib after authentication, only from the client to
+        // the final SSH endpoint. Applies to all channels on that connection.
+        // Jump hosts and downloads stay uncompressed. Falls back to none.
+        bool _PreferUploadCompression = false;
     };
 
     struct SshTcpTunnelOptions {

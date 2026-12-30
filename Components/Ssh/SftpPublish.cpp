@@ -74,6 +74,8 @@ namespace Foundation {
             bool _Last = false;
             const char* _Error = nullptr;
         };
+        // Reader, ready and current each hold at most one 256 KiB payload.
+        static constexpr std::size_t BlockSize = 256 * 1024;
 
         // The plan is immutable once the reader starts. _Created is the exact
         // prefix acknowledged by the server and the only list used for undo.
@@ -259,7 +261,7 @@ namespace Foundation {
                 std::uint64_t left = file._Size;
                 do {
                     const auto count = static_cast<std::size_t>(
-                        (std::min<std::uint64_t>)(left, 256 * 1024));
+                        (std::min<std::uint64_t>)(left, BlockSize));
                     block._Bytes.resize(count);
                     if (count && (!input.read(block._Bytes.data(), count)
                         || !EVP_DigestUpdate(hash, block._Bytes.data(), count))) {
@@ -690,7 +692,7 @@ namespace Foundation {
             if (blocked(count == 0 ? LIBSSH2_ERROR_EAGAIN : count)) {
                 return false;
             }
-            if (count < 0) {
+            if (count < 0 || static_cast<std::size_t>(count) > bytes.size() - op._Offset) {
                 fail(Error::WriteFailed, storageError(count, "Cannot write SFTP file "
                     + op._Entries[op._Created - 1]._Path));
                 return true;

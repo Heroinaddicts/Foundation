@@ -61,6 +61,24 @@ namespace fixture {
     int execs = 0, removed = 0, exitCode = 17;
     unsigned lastError = 0, writeFailure = 0;
     std::function<void()> onActivity, timeout, disconnect;
+    // Hold the offered span until an explicit reply. Only a positive,
+    // in-range acknowledgement may advance the source buffer.
+    struct DelayedFile {
+        bool enabled = false, replied = false, zero = false, overreport = false;
+        const char* bytes = nullptr;
+        std::size_t left = 0, peak = 0, attempts = 0, quantum = 32761;
+        void checkBudget() const {
+            check(peak && peak <= 256 * 1024, "publish exceeded the 256 KiB slot budget");
+        }
+    } delayed;
+    // SSH window adjustments arrive on the inbound leg without stdout.
+    struct ChannelWindow {
+        std::size_t limit = 0, credit = 0, emptyWrites = 0;
+        bool adjust = false;
+    } window;
+    unsigned long writeWindow() {
+        return window.limit ? static_cast<unsigned long>(window.credit) : 0x7fffffffUL;
+    }
 
     void reset() {
         nodes.clear();
@@ -93,6 +111,8 @@ namespace fixture {
         pauseExec = pausedStat = pauseWrite = writing = false;
         pausePath.clear();
         lastError = writeFailure = 0;
+        delayed = {};
+        window = {};
         onActivity = {};
         disconnect = {};
         timeout = {};
@@ -146,6 +166,23 @@ namespace fixture {
             return LIBSSH2_ERROR_SFTP_PROTOCOL;
         }
         auto n = (std::min)(size, std::size_t(2));
+        if (delayed.enabled) {
+            ++delayed.attempts;
+            if (!delayed.left) {
+                delayed.peak = (std::max)(delayed.peak, size);
+                delayed.bytes = bytes;
+                delayed.left = size;
+                delayed.replied = false;
+                delayed.zero = true;
+            }
+            check(bytes == delayed.bytes && size == delayed.left, "publish retry changed span");
+            if (!delayed.replied) return LIBSSH2_ERROR_EAGAIN;
+            if (delayed.zero) { delayed.zero = false; return 0; }
+            if (delayed.overreport) return static_cast<ssize_t>(size + 1);
+            n = (std::min)(size, delayed.quantum);
+            delayed.left -= n;
+            delayed.bytes += n;
+        }
         nodes.at(file).data.append(bytes, n);
         uploaded += n;
         return n;
@@ -244,7 +281,8 @@ namespace fixture {
             return count;
         }
         if (retryBytes) check(retryBytes == s && retrySize == n, "write retry arguments changed");
-        if (stall || (!writeAgain && !continuous)) {
+        if (window.limit && !window.credit) ++window.emptyWrites;
+        if (stall || (!writeAgain && !continuous) || (window.limit && !window.credit)) {
             retryBytes = s;
             retrySize = n;
             writeAgain = true;
@@ -254,7 +292,8 @@ namespace fixture {
         writeAgain = false;
         if (failInput) return LIBSSH2_ERROR_SOCKET_DISCONNECT;
         if (zeroInput) { zeroInput = false; return 0; }
-        const auto used = (std::min)(n, quantum);
+        const auto used = (std::min)({n, quantum, std::size_t(writeWindow())});
+        if (window.limit) window.credit -= used;
         input.append(s, used);
         return used;
     }
@@ -295,6 +334,11 @@ namespace fixture {
             std::memcpy(p, hashOutput.data(), count);
             hashOutput.erase(0, count);
             return count;
+        }
+        if (window.adjust) {
+            check(window.limit && !window.credit, "credit granted before window drained");
+            window.credit = window.limit;
+            window.adjust = false;
         }
         if (output.empty())
             return closed ? 0 : LIBSSH2_ERROR_EAGAIN;
@@ -794,6 +838,60 @@ namespace fixture {
             check(stream != nullptr, "missing program stream capability");
             return stream;
         };
+        for (std::size_t credit : {128u * 1024, 2u * 1024 * 1024}) {
+            int completed = 0;
+            std::function<void(bool)> next;
+            Test t;
+            prepare(t);
+            release(t, singleFile);
+            auto* stream = streamOf(t);
+            check(t.session.StartProcess(t.line, t.exited), "windowed stream");
+            pump([] { return execs == 2; });
+            constexpr int blocks = 16;
+            constexpr std::size_t chunk = 256 * 1024;
+            window.limit = window.credit = credit;
+            quantum = 32761;
+            continuous = true;
+            input.reserve(blocks * chunk);
+            next = [&](bool ok) {
+                if (!ok) { completed = -1; return; }
+                if (++completed < blocks && !stream->WriteProcess(
+                        std::string(chunk, static_cast<char>(completed)), next)) completed = -1;
+            };
+            check(stream->WriteProcess(std::string(chunk, '\0'), next), "start windowed write");
+            std::size_t grants = 0, deferred = 0, polls = 0;
+            for (int step = 0; step < 512 && completed >= 0 && completed < blocks; ++step) {
+                if (window.credit) {
+                    check(retryScheduled, "budget yield lost stream wakeup");
+                    tick();
+                    continue;
+                }
+                // Drain a possible budget yield, then emulate one incoming
+                // WINDOW_ADJUST event per RTT with no application response.
+                if (retryScheduled) tick();
+                if (retryScheduled) ++polls;
+                const auto before = input.size();
+                window.adjust = true;
+                ++grants;
+                tick();
+                check(!window.adjust, "SSH credit not consumed");
+                if (input.size() == before) ++deferred;
+            }
+            check(completed == blocks && input.size() == blocks * chunk && grants + 1 == blocks * chunk / credit,
+                  "wrong number of SSH grants or stream callbacks");
+            for (int i = 0; i < blocks; ++i)
+                check(input.compare(i * chunk, chunk, std::string(chunk, static_cast<char>(i))) == 0,
+                      "short write reordered data");
+            std::cout << "WriteProcess 4 MiB, " << credit / 1024 << " KiB credit, simulated 100 ms RTT: " << grants
+                      << " grants, " << deferred << " deferred, " << polls << " polling waits, "
+                      << (grants + 1) * 100 + deferred * 16 << " ms model time (16 ms retry dispatch)\n";
+            // An actual budget yield may defer a write on a preempted host.
+            check(!polls && !window.emptyWrites && (grants == 1 || deferred < grants),
+                  "polled or delayed a window adjustment");
+            closed = true;
+            pump([&] { return t.exits; });
+            cleanup(t);
+        }
         {
             std::vector<int> order;
             Test t;
@@ -826,7 +924,13 @@ namespace fixture {
             pump([&] { return !t.lines.empty(); });
             check(t.lines.front() == "ack" && order.empty() && input.empty(), "ACK during backpressure");
             tick();
-            check(retryScheduled, "no retry for a silent SSH window adjustment");
+            check(retryScheduled, "read masked outbound retry");
+            // Credit can already be reserved by a partially sent packet.
+            // Never strand a pending libssh2 retry behind a fresh credit check.
+            window.limit = 128 * 1024;
+            tick();
+            check(window.emptyWrites == 1 && retryScheduled, "pending packet lost at zero credit");
+            window = {};
             stall = false;
             zeroInput = true;
             pump([&] { return order.size() >= 2; });
@@ -865,7 +969,7 @@ namespace fixture {
             pump([&] { return t.exits; });
             cleanup(t);
         }
-        for (int failure = 0; failure < 6; ++failure) {
+        for (int failure = 0; failure < 7; ++failure) {
             std::vector<int> order;
             Test t;
             prepare(t);
@@ -877,6 +981,7 @@ namespace fixture {
             }), "start interrupted stream");
             pump([] { return execs == 2; });
             stall = true;
+            if (failure == 6) window.limit = 128 * 1024;
             check(stream->WriteProcess("abcdef", [&](bool ok) {
                 order.push_back(ok ? -1 : 1);
                 throw std::runtime_error("callback may throw");
@@ -891,10 +996,12 @@ namespace fixture {
                 auto expire = timeout;
                 expire();
             }
+            if (failure == 6)
+                check(!retryScheduled && !window.emptyWrites && t.session.CancelProcess(), "cancel at zero credit");
             stall = failure == 3;
             pump([&] { return t.exits; });
             check(order == std::vector<int>{1, 2} && t.exits == 1, "pending completion must precede exit once");
-            if (failure == 1 || failure >= 4) pump([&] { return t.disconnected; });
+            if (failure == 1 || failure == 4 || failure == 5) pump([&] { return t.disconnected; });
             else cleanup(t);
         }
         {
@@ -1034,6 +1141,95 @@ namespace fixture {
             check(t.result == Err::CleanupFailed && nodes.contains(program) && !removed &&
                       t.detail.find("\ndestination=" + root) != std::string::npos, "unsafe cleanup");
         }
+    }
+    void interruptPublish(SftpPublishFile payload, bool expire) {
+        Test t;
+        payload._RelativePath = windows._Executable;
+        delayed.enabled = true;
+        delayed.quantum = 1;
+        check(t.session.PublishTemporary(dest, {payload}, windows, t.complete, {}), "start interrupted publish");
+        pump([] { return delayed.left != 0; });
+        delayed.replied = true;
+        tick(); // zero result, still waiting
+        check(!uploaded && !retryScheduled, "zero write advanced publish");
+        const auto attempts = delayed.attempts;
+        tick();
+        // A one-byte sink cannot drain the whole block in one drive. A time
+        // slice may expire earlier than the 256 operation budget.
+        const auto before = uploaded;
+        check(before && before <= 256 && delayed.attempts - attempts == before && retryScheduled,
+              "short writes exceeded the drive budget or lost continuation");
+        delayed.replied = false;
+        tick();
+        t.session.Close();
+        check(!t.calls && !retryScheduled && timeout && uploaded == before, "discarded pending write");
+        if (expire) {
+            auto fire = timeout;
+            fire();
+        } else {
+            delayed.replied = true;
+        }
+        pump([&] { return t.disconnected; });
+        delayed.checkBudget();
+        check(t.disconnected == 1 && t.calls == 1 && t.transferred == uploaded && !nodes.contains(dest),
+              "cancelled publish completed twice or committed");
+        if (expire)
+            check(t.result == Err::CleanupFailed && uploaded == before
+                  && t.detail.find("\nentry=" + file) != std::string::npos, "unconfirmed write timeout");
+        else
+            check(t.result == Err::Cancelled && uploaded == before + 1 && nodes.size() == 3,
+                  "cancel did not drain exactly one pending write and roll back");
+    }
+    void publishWindow(const std::filesystem::path& path) {
+        std::string bytes;
+        for (int i = 0; i < 64; ++i) bytes.append(65536, static_cast<char>(i));
+        bytes.push_back('!'); // one-byte tail past a whole number of full blocks
+        std::ofstream(path, std::ios::binary).write(bytes.data(), bytes.size());
+        const auto filename = path.generic_u8string();
+        const SftpPublishFile payload{{filename.begin(), filename.end()}, "bulk.bin", bytes.size(),
+            "27d13d754b1ba99f8e3afc1770968b4cff8258e75c0c0c85470968b07a57ae0f"};
+        interruptPublish(payload, false);
+        interruptPublish(payload, true);
+        {
+            Test t;
+            delayed.enabled = delayed.overreport = true;
+            check(t.session.Publish(dest, {payload}, t.complete, {}), "start invalid acknowledgement");
+            pump([] { return delayed.left != 0; });
+            delayed.replied = true;
+            pump([&] { return t.calls; });
+            check(t.calls == 1 && t.result == Err::WriteFailed && !t.transferred && !uploaded && nodes.size() == 3,
+                  "accepted more bytes than offered");
+        }
+        Test t;
+        delayed.enabled = true;
+        check(t.session.Publish(dest, {payload}, t.complete,
+            [&t](auto*, auto n, auto total) { t.progress.emplace_back(n, total); }), "bulk publish");
+        pump([] { return delayed.left != 0; });
+        t.stalled(); // wait beyond the progress interval without acknowledging data
+        check(!uploaded && !t.calls && !retryScheduled, "premature high-latency progress");
+        pump([&] {
+            if (delayed.left && !delayed.replied) {
+                check(!retryScheduled, "polling during inbound-only wait");
+                const auto attempts = delayed.attempts;
+                const auto before = uploaded;
+                tick();
+                check(delayed.attempts == attempts + 1 && uploaded == before, "spun on EAGAIN");
+                delayed.replied = true;
+                tick();
+                check(delayed.attempts == attempts + 2 && uploaded == before, "spun on zero write");
+            }
+            return t.calls != 0;
+        });
+        check(t.calls == 1 && t.result == Err::None && uploaded == bytes.size() && t.transferred == uploaded
+              && nodes.at(dest + "/bulk.bin").data == bytes && !delayed.left, "bulk data mismatch");
+        delayed.checkBudget();
+        check(!t.progress.empty() && t.progress.back().first == uploaded, "missing final progress");
+        std::uint64_t previous = 0;
+        for (const auto& [n, total] : t.progress) {
+            check(n > previous && n <= total && total == uploaded, "invalid acknowledged progress");
+            previous = n;
+        }
+        std::cout << "SFTP acknowledged " << uploaded << " bytes, largest offer " << delayed.peak << " bytes\n";
     }
     void cases() {
         linuxCases();
@@ -1347,6 +1543,7 @@ int main() {
         return 2;
     const auto payload = dir / "payload.txt";
     const auto delta = dir / "delta.txt";
+    const auto bulk = dir / "bulk.bin";
     int code = 0;
     try {
         const auto bytes = payload.generic_u8string();
@@ -1355,6 +1552,7 @@ int main() {
         fixture::changed.assign(other.begin(), other.end());
         std::ofstream(payload, std::ios::binary) << "abc";
         std::ofstream(delta, std::ios::binary) << "xyz";
+        fixture::publishWindow(bulk);
         fixture::cases();
         std::cout << "Offline SFTP state and tunnel checks passed (" << checks << " assertions)\n";
     } catch (const std::exception& e) {
@@ -1363,6 +1561,7 @@ int main() {
     }
     fs::remove(payload);
     fs::remove(delta);
+    fs::remove(bulk);
     fs::remove(dir);
     return code;
 }

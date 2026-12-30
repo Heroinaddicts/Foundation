@@ -581,8 +581,13 @@ namespace Foundation {
             // require incoming ACKs even before the current write completes.
             const bool poll = std::exchange(op.CheckOutput, false);
             const bool duplex = entry && entry->Mode;
+            // Only a fresh write can wait for remote credit. A write that
+            // returned EAGAIN may still own an outbound transport packet and
+            // must be retried with its original buffer, even at zero credit.
+            const bool noCredit = duplex && !op.Waiting && !op.Inputs.empty()
+                && libssh2_channel_window_write_ex(op.Channel, nullptr) == 0;
             bool stalled = false;
-            if (!poll && !op.Inputs.empty()) {
+            if (!poll && !noCredit && !op.Inputs.empty()) {
                 const auto& input = op.Inputs.front();
                 const auto remaining = input.Bytes.size() - op.Offset;
                 const auto sent = libssh2_channel_write_ex(op.Channel, 0,
@@ -616,9 +621,16 @@ namespace Foundation {
             const auto received = libssh2_channel_read_ex(op.Channel, 0, op.Buffer.data(), op.Buffer.size());
             if (received == LIBSSH2_ERROR_EAGAIN || received == 0) {
                 if (!libssh2_channel_eof(op.Channel)) {
+                    if (noCredit) {
+                        // WINDOW_ADJUST can be consumed without stdout. Use
+                        // that credit in this drive, or wait for inbound data
+                        // without scheduling another empty write every tick.
+                        if (libssh2_channel_window_write_ex(op.Channel, nullptr)) return true;
+                        _Route->HandleWouldBlock();
+                        return false;
+                    }
                     if (poll && !op.Inputs.empty()) return true;
-                    // This read may have consumed an SSH window adjustment
-                    // without returning stdout. Don't strand the pending write.
+                    // A read can mask a previous outbound retry direction.
                     if (stalled) _Route->RequestActivity();
                     else _Route->HandleWouldBlock();
                     return false;

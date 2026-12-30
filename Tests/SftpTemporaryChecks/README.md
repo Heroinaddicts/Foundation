@@ -1,17 +1,25 @@
 # SFTP 临时文件、进程与流式传输测试
 
-在 Foundation 根目录运行下面的命令。`$sdk` 指向已安装的 ARM64 Windows vcpkg triplet，包含 libssh2 头文件和 OpenSSL。测试使用独立目录，验收后核对路径、归属和占用，再删除本次构建产物。
+在 Foundation 根目录运行下面的命令。`$sdk` 指向与目标架构一致的已安装 Windows vcpkg triplet，包含 libssh2 头文件和 OpenSSL。示例用 ARM64，在 x64 上可将 `-A ARM64` 改为 `-A x64`。测试使用独立目录，验收后核对路径、归属和占用，再删除本次构建产物。
 
 ```powershell
 $b = Join-Path $PWD (".verify-transfer-" + [guid]::NewGuid())
 cmake -S Tests/SftpTemporaryChecks -B $b -G "Visual Studio 18 2026" -A ARM64 "-DSDK_ROOT=$sdk"
-cmake --build $b --config Release --parallel 3
-ctest --test-dir $b -C Release --output-on-failure
+cmake --build $b --config Release --parallel 2
+ctest --test-dir $b -C Release --output-on-failure -V
 ```
 
 `SftpPathPolicyChecks` 检查路径、根级可执行文件名、平台响应及隧道背压。隧道尚未写入 SSH 的数据上限为 8 MiB，能容纳 4 MiB 载荷和 4 字节长度字段。超过上限时断开并通知使用方。
 
 `SftpTemporaryChecks` 编译实际会话、发布、进程和隧道实现。测试专用的内存文件树、替代路由及 libssh2 模拟调用只链接到这个测试目标。测试不会监听端口、连接主机或启动远程程序。样本文件由用例创建并在退出前删除。
+
+## 上传窗口回归
+
+`-V` 输出 SFTP 的实际确认字节数、最大提交长度，以及 SSH 进程流的模拟往返轮数和耗时。SFTP 用例按资源上限和数据完整性验收，不限定速率或确认轮数。
+
+- `Publish` 和 `PublishTemporary` 共享文件写入路径。读取、待取和当前写入三个槽位各容纳至多 256 KiB 文件载荷，合计至多 768 KiB。该上限只计算文件载荷，不包含容器、摘要及底层传输开销。
+- 用 4 MiB 加 1 字节样本覆盖整块和尾块。首次确认延迟超过 250 ms，检查等待、EAGAIN、零写入均不会增加进度，短确认后从准确偏移继续，超出提交长度的确认须触发写入失败和回滚。临时发布模拟每次确认 1 字节，检查每轮驱动至多执行 256 次操作，预算耗尽后安排续传。在途写入时关闭会话，验证只收尾已发请求、按已确认字节结算并回滚，超时须报告未确认的暂存路径。
+- `WriteProcess` 通过完成回调连续提交 16 个 256 KiB 块，短写上限为 32761 字节。模拟 100 ms 往返和 16 ms 重试调度延迟，128 KiB 和 2 MiB 两种 SSH 窗口分别需 31 次和 1 次补充额度。无额度时继续读输出，收到不含标准输出的窗口更新后可在同轮继续写。已交给 libssh2 并返回 EAGAIN 的写入仍按原地址和长度重试。模型计入最后一轮传输时间，真实写入回调只确认交给 libssh2。
 
 ## 会话与临时文件
 

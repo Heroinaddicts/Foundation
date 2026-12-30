@@ -11,6 +11,25 @@
 #include <utility>
 
 namespace Foundation {
+    namespace {
+        bool PreferUploadCompression(LIBSSH2_SESSION* session) {
+            // Enabling compression alone can also offer pre-authentication
+            // zlib. Constrain both directions before sending any handshake.
+            if (libssh2_session_flag(session, LIBSSH2_FLAG_COMPRESS, 1) != 0) return false;
+            const char** methods = nullptr;
+            const int count = libssh2_session_supported_algs(session, LIBSSH2_METHOD_COMP_CS, &methods);
+            if (count < 0) return false;
+            bool delayed = false;
+            for (int i = 0; i < count; ++i) {
+                if (std::strcmp(methods[i], "zlib@openssh.com") == 0) delayed = true;
+            }
+            if (methods) libssh2_free(session, methods);
+            return delayed
+                && libssh2_session_method_pref(session, LIBSSH2_METHOD_COMP_SC, "none") == 0
+                && libssh2_session_method_pref(session, LIBSSH2_METHOD_COMP_CS, "zlib@openssh.com,none") == 0;
+        }
+    }
+
     SshRoute::SshRoute(
         SshConnectOptions options,
         fConnect connectCallback,
@@ -326,11 +345,14 @@ namespace Foundation {
             return false;
         }
 
-        connection._Session = libssh2_session_init_ex(
-            nullptr,
-            nullptr,
-            nullptr,
-            &connection);
+        connection._Session = libssh2_session_init_ex(nullptr, nullptr, nullptr, &connection);
+        if (connection._Session && _Options._PreferUploadCompression && &connection == _Connections.back()
+            && !PreferUploadCompression(connection._Session)) {
+            // A partially configured session must never reach the wire. Only
+            // retry local setup, never a handshake or host key check.
+            libssh2_session_free(connection._Session);
+            connection._Session = libssh2_session_init_ex(nullptr, nullptr, nullptr, &connection);
+        }
         if (!connection._Session) {
             return false;
         }

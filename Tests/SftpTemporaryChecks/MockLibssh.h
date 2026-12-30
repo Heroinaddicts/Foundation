@@ -22,6 +22,7 @@ namespace fixture {
     int remove(const char*, unsigned, bool);
     int start(const char*, unsigned, const char*, unsigned);
     ssize_t channelWrite(const char*, std::size_t);
+    unsigned long writeWindow();
     ssize_t channelRead(char*, std::size_t);
     int sendEof();
     bool hashEof();
@@ -48,6 +49,7 @@ namespace fixture {
 #define libssh2_channel_handle_extended_data2(...) 0
 #define libssh2_channel_process_startup(s, r, k, p, n) fixture::start(r, k, p, n)
 #define libssh2_channel_write_ex(s, f, p, n) fixture::channelWrite(p, n)
+#define libssh2_channel_window_write_ex(s, p) fixture::writeWindow()
 #define libssh2_channel_read_ex(s, f, p, n) fixture::channelRead(p, n)
 #define libssh2_channel_eof(...) (fixture::hashing ? fixture::hashEof() : fixture::closed)
 #define libssh2_channel_send_eof(...) fixture::sendEof()
