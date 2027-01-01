@@ -15,6 +15,12 @@
 
 #include <uv.h>
 
+#if defined(_WIN32)
+#include <winternl.h>
+#include <optional>
+#include <string_view>
+#endif
+
 namespace Foundation {
     namespace {
         std::filesystem::path NativePath(const std::string& value) {
@@ -66,7 +72,118 @@ namespace Foundation {
                 ? EntryResult::Missing : EntryResult::Failed;
         }
 
-        EntryResult ReadEntry(const std::string& path, Entry& entry) {
+        EntryResult RealPath(const std::string& path, std::string& actual);
+
+#if defined(_WIN32)
+        uv_timespec_t FileTime(const LARGE_INTEGER ticks) {
+            constexpr auto ticksPerSecond = 10000000LL;
+            constexpr auto epochSeconds = 11644473600LL; // 1601 to 1970.
+            return {static_cast<long>(ticks.QuadPart / ticksPerSecond - epochSeconds),
+                    static_cast<long>(ticks.QuadPart % ticksPerSecond * 100)};
+        }
+
+        // A metadata handle on a regular file can block an atomic replacement even
+        // with FILE_SHARE_DELETE. Query its parent index by name, or page through
+        // that same index once for the initial snapshot and overflow recovery.
+        using QueryDirectory = NTSTATUS (NTAPI*)(HANDLE, HANDLE, PIO_APC_ROUTINE, PVOID, PIO_STATUS_BLOCK,
+                                                 PVOID, ULONG, FILE_INFORMATION_CLASS, BOOLEAN, PUNICODE_STRING, BOOLEAN);
+
+        Entry IndexedEntry(const FILE_ID_BOTH_DIR_INFO& info, DWORD volume) {
+            Entry entry;
+            entry.Directory = (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            entry.Identity = {volume, static_cast<uint64_t>(info.FileId.QuadPart)};
+            entry.Size = info.EndOfFile.QuadPart;
+            entry.Modified = FileTime(info.LastWriteTime);
+            entry.Changed = FileTime(info.ChangeTime);
+            entry.Birth = FileTime(info.CreationTime);
+            return entry;
+        }
+
+        template<class Visit>
+        std::optional<EntryResult> ReadIndex(std::filesystem::path parent, std::wstring name, Visit visit) {
+            static const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+            static const auto query = reinterpret_cast<QueryDirectory>(GetProcAddress(ntdll, "NtQueryDirectoryFile"));
+            static const auto toError = reinterpret_cast<decltype(&RtlNtStatusToDosError)>(
+                GetProcAddress(ntdll, "RtlNtStatusToDosError"));
+            if (!query || !toError) return std::nullopt;
+
+            const HANDLE directory = CreateFileW(parent.make_preferred().c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            if (directory == INVALID_HANDLE_VALUE) return FileError(uv_translate_sys_error(GetLastError()));
+
+            const auto read = [&]() -> std::optional<EntryResult> {
+                BY_HANDLE_FILE_INFORMATION volume{};
+                if (!GetFileInformationByHandle(directory, &volume)) return EntryResult::Failed;
+                const auto length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+                UNICODE_STRING filter{length, length, name.data()};
+                constexpr auto idBoth = static_cast<FILE_INFORMATION_CLASS>(37); // FileIdBothDirectoryInformation
+                constexpr auto header = offsetof(FILE_ID_BOTH_DIR_INFO, FileName);
+                alignas(FILE_ID_BOTH_DIR_INFO) unsigned char buffer[16 * 1024];
+                for (bool first = true; ; first = false) {
+                    IO_STATUS_BLOCK io{};
+                    const NTSTATUS status = query(directory, nullptr, nullptr, nullptr, &io, buffer, sizeof(buffer),
+                                                  idBoth, !name.empty(), name.empty() ? nullptr : &filter, first);
+                    if (status != 0) {
+                        const DWORD error = toError(status);
+                        if (error == ERROR_NO_MORE_FILES && name.empty()) return EntryResult::Present;
+                        if (first && (error == ERROR_INVALID_FUNCTION || error == ERROR_NOT_SUPPORTED)) return std::nullopt;
+                        return FileError(uv_translate_sys_error(error));
+                    }
+                    if (io.Information < header || io.Information > sizeof(buffer)) return EntryResult::Failed;
+                    for (size_t pos = 0; ; ) {
+                        const auto& info = *reinterpret_cast<const FILE_ID_BOTH_DIR_INFO*>(buffer + pos);
+                        const auto left = io.Information - pos;
+                        if (left < header || !info.FileNameLength || info.FileNameLength % sizeof(wchar_t) ||
+                            info.FileNameLength > left - header) return EntryResult::Failed;
+                        const auto state = visit(info, volume.dwVolumeSerialNumber);
+                        if (state != EntryResult::Present || !name.empty()) return state;
+                        const auto next = info.NextEntryOffset;
+                        if (!next) break;
+                        if (next < header + info.FileNameLength || next >= left || next % alignof(FILE_ID_BOTH_DIR_INFO)) {
+                            return EntryResult::Failed;
+                        }
+                        pos += next;
+                    }
+                }
+            };
+            try {
+                const auto result = read();
+                CloseHandle(directory);
+                return result;
+            } catch (...) {
+                CloseHandle(directory);
+                throw;
+            }
+        }
+
+        std::optional<EntryResult> ReadWindowsFile(const std::string& path, Entry* entry, std::string* actual) {
+            const auto native = NativePath(path);
+            const auto name = native.filename().wstring();
+            if (name.empty() || name == L"." || name == L"..") return std::nullopt;
+            if (name.size() > MAX_PATH || name.find_first_of(L"*?<>\"") != std::wstring::npos) {
+                return EntryResult::Failed;
+            }
+            const auto parent = native.has_parent_path() ? native.parent_path() : std::filesystem::path(L".");
+            return ReadIndex(parent, name, [&](const FILE_ID_BOTH_DIR_INFO& info, DWORD volume) -> std::optional<EntryResult> {
+                // Retain libuv's directory canonicalization and reparse point checks.
+                if (info.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return std::nullopt;
+                if (entry) *entry = IndexedEntry(info, volume);
+                if (actual) {
+                    std::string resolved;
+                    const auto state = RealPath(Utf8Path(parent), resolved);
+                    if (state != EntryResult::Present) return state;
+                    const std::wstring spelling(info.FileName, info.FileNameLength / sizeof(wchar_t));
+                    *actual = Utf8Path(NativePath(resolved) / spelling);
+                }
+                return EntryResult::Present;
+            });
+        }
+#endif
+
+        EntryResult ReadEntry(const std::string& path, Entry& entry, std::string* actual = nullptr) {
+#if defined(_WIN32)
+            if (const auto state = ReadWindowsFile(path, &entry, actual)) return *state;
+#endif
             uv_fs_t request{};
             const int result = uv_fs_lstat(nullptr, &request, path.c_str(), nullptr);
             const uv_stat_t status = request.statbuf;
@@ -90,10 +207,17 @@ namespace Foundation {
             entry.Modified = status.st_mtim;
             entry.Changed = status.st_ctim;
             entry.Birth = status.st_birthtim;
-            return EntryResult::Present;
+            return actual ? RealPath(path, *actual) : EntryResult::Present;
         }
 
         EntryResult ResolvePath(const std::string& path, std::string& actual) {
+#if defined(_WIN32)
+            if (const auto state = ReadWindowsFile(path, nullptr, &actual)) return *state;
+#endif
+            return RealPath(path, actual);
+        }
+
+        EntryResult RealPath(const std::string& path, std::string& actual) {
             uv_fs_t request{};
             const int result = uv_fs_realpath(nullptr, &request, path.c_str(), nullptr);
             if (result < 0) {
@@ -123,13 +247,34 @@ namespace Foundation {
         }
 
         bool ScanChildren(const std::string& path, std::map<std::string, Entry>& entries) {
+            std::map<std::string, Entry> result;
+#if defined(_WIN32)
+            const auto parent = NativePath(path);
+            const auto scan = ReadIndex(parent, {}, [&](const FILE_ID_BOTH_DIR_INFO& info, DWORD volume) {
+                const std::wstring_view name(info.FileName, info.FileNameLength / sizeof(wchar_t));
+                if (name == L"." || name == L"..") return EntryResult::Present;
+                const auto child = Utf8Path(parent / name);
+                Entry entry = IndexedEntry(info, volume);
+                if (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                    const auto state = ReadEntry(child, entry);
+                    if (state == EntryResult::Failed) return state;
+                    if (state != EntryResult::Present) return EntryResult::Present;
+                }
+                result.emplace(child, entry);
+                return EntryResult::Present;
+            });
+            if (scan) {
+                if (*scan != EntryResult::Present) return false;
+                entries.swap(result);
+                return true;
+            }
+#endif
             std::error_code error;
             std::filesystem::directory_iterator iterator(NativePath(path), error);
             const std::filesystem::directory_iterator end;
             if (error) {
                 return false;
             }
-            std::map<std::string, Entry> result;
             while (iterator != end) {
                 const std::string child = Utf8Path(iterator->path());
                 Entry entry;
@@ -156,7 +301,17 @@ namespace Foundation {
         struct Watch;
 
         struct Handle {
+#if defined(_WIN32)
+            uv_async_t Native{};
+            HANDLE Directory = INVALID_HANDLE_VALUE;
+            PTP_IO Io = nullptr;
+            OVERLAPPED Request{};
+            alignas(FILE_NOTIFY_INFORMATION) unsigned char Buffer[4096];
+            std::atomic<int> Received{0}; // Bytes, zero for overflow, or a negative libuv error.
+            bool ReadFailed = false; // Worker only. Recover on its existing directory check.
+#else
             uv_fs_event_t Native{};
+#endif
             Watch* Owner = nullptr;
             bool Parent = false;
             bool Initialized = false;
@@ -259,7 +414,16 @@ namespace Foundation {
             DirtyWatches.erase(watch->ID);
             for (Handle* handle : {&watch->ParentHandle, &watch->ContentsHandle}) {
                 if (handle->Initialized) {
+#if defined(_WIN32)
+                    if (handle->Io) {
+                        CancelIoEx(handle->Directory, &handle->Request);
+                        WaitForThreadpoolIoCallbacks(handle->Io, FALSE);
+                        CloseThreadpoolIo(handle->Io);
+                    }
+                    if (handle->Directory != INVALID_HANDLE_VALUE) CloseHandle(handle->Directory);
+#else
                     uv_fs_event_stop(&handle->Native);
+#endif
                     uv_close(reinterpret_cast<uv_handle_t*>(&handle->Native), &HandleClosed);
                 }
             }
@@ -350,16 +514,10 @@ namespace Foundation {
 
         bool CheckSelf(Watch* watch, const std::set<std::string>& candidates, bool rescanParent) {
             Entry current;
-            EntryResult state = ReadEntry(watch->Path, current);
+            std::string actual;
+            const EntryResult state = ReadEntry(watch->Path, current, &actual);
             if (state == EntryResult::Failed) {
                 return false;
-            }
-            std::string actual;
-            if (state == EntryResult::Present) {
-                state = ResolvePath(watch->Path, actual);
-                if (state == EntryResult::Failed) {
-                    return false;
-                }
             }
             if (state == EntryResult::Missing) {
                 std::set<std::string> possible = candidates;
@@ -510,12 +668,8 @@ namespace Foundation {
 
         EntryResult ObserveChild(Watch* watch, const std::string& path) {
             Entry current;
-            EntryResult state = ReadEntry(path, current);
-            if (state != EntryResult::Present) {
-                return state;
-            }
             std::string actual;
-            state = ResolvePath(path, actual);
+            const EntryResult state = ReadEntry(path, current, &actual);
             if (state != EntryResult::Present) {
                 return state;
             }
@@ -559,6 +713,18 @@ namespace Foundation {
                     // Native backends can omit a rename notification entirely. Check
                     // directory metadata in Worker; enumerate children only on change.
                     for (const auto & [id, watch] : service->Watches) {
+#if defined(_WIN32)
+                        if (watch->ParentHandle.ReadFailed || watch->ContentsHandle.ReadFailed) {
+                            // Reconcile the gap even when the replacement read succeeds.
+                            // This includes file watches whose parent notifications stopped.
+                            for (Handle* handle : {&watch->ParentHandle, &watch->ContentsHandle}) {
+                                if (handle->ReadFailed) handle->ReadFailed = StartRead(*handle) != 0;
+                            }
+                            watch->RescanParent = true;
+                            watch->RescanChildren = watch->Self.Directory;
+                            service->DirtyWatches.insert(id);
+                        }
+#endif
                         if (!watch->Self.Directory || watch->Closing) continue;
                         Entry current;
                         const EntryResult result = ReadEntry(watch->Path, current);
@@ -634,8 +800,7 @@ namespace Foundation {
             }
         }
 
-        static void Changed(uv_fs_event_t* native, const char* filename, int /*flags*/, int status) {
-            Handle* handle = static_cast<Handle*>(native->data);
+        static void Changed(Handle* handle, const char* filename, int status) {
             Watch* watch = handle->Owner;
             if (watch->Closing) {
                 return;
@@ -678,16 +843,102 @@ namespace Foundation {
             }
         }
 
+#if defined(_WIN32)
+        // libuv's Windows event backend can touch a changed child to expand its
+        // name before our callback runs. Take the directory notifications as-is.
+        // Only one read is pending per handle. The completion publishes the buffer
+        // and wakes Worker, which owns parsing, rearming and closing the handle.
+        static void CALLBACK DirectoryRead(PTP_CALLBACK_INSTANCE, void* context, void*, ULONG result,
+                                           ULONG_PTR bytes, PTP_IO) noexcept {
+            auto* handle = static_cast<Handle*>(context);
+            const int received = result == ERROR_SUCCESS ? static_cast<int>(bytes)
+                : result == ERROR_NOTIFY_ENUM_DIR ? 0 : uv_translate_sys_error(result);
+            handle->Received.store(received, std::memory_order_release);
+            uv_async_send(&handle->Native);
+        }
+
+        static int StartRead(Handle& handle) {
+            constexpr DWORD filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
+                FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE |
+                FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_SECURITY;
+            handle.Request = {};
+            StartThreadpoolIo(handle.Io);
+            if (ReadDirectoryChangesW(handle.Directory, handle.Buffer, sizeof(handle.Buffer), FALSE,
+                                      filter, nullptr, &handle.Request, nullptr)) return 0;
+            const DWORD error = GetLastError();
+            CancelThreadpoolIo(handle.Io);
+            return uv_translate_sys_error(error);
+        }
+
+        static void DirectoryReady(uv_async_t* native) {
+            auto* handle = static_cast<Handle*>(native->data);
+            const int received = handle->Received.load(std::memory_order_acquire);
+            const DWORD bytes = received > 0 ? static_cast<DWORD>(received) : 0;
+            constexpr auto header = offsetof(FILE_NOTIFY_INFORMATION, FileName);
+            bool complete = false;
+            try {
+                for (DWORD pos = 0; bytes <= sizeof(handle->Buffer) && bytes - pos >= header;) {
+                    const auto& record = *reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(handle->Buffer + pos);
+                    const DWORD next = record.NextEntryOffset;
+                    if (!record.FileNameLength || record.FileNameLength % sizeof(wchar_t) ||
+                        record.FileNameLength > bytes - pos - header) break;
+                    const std::string name = Utf8Path(std::wstring(record.FileName, record.FileNameLength / sizeof(wchar_t)));
+                    Changed(handle, name.c_str(), 0);
+                    if (!next) {
+                        complete = true;
+                        break;
+                    }
+                    if (next < header + record.FileNameLength || next > bytes - pos || next % alignof(FILE_NOTIFY_INFORMATION)) break;
+                    pos += next;
+                }
+            } catch (...) {
+                // A partial or unrepresentable batch requires the same rescan as overflow.
+            }
+            const int error = received < 0 ? received : StartRead(*handle);
+            if (error != 0) {
+                // Deleting an open watched directory terminates its pending read.
+                // Reconcile cached children as usual, without rearming a dead handle.
+                FILE_STANDARD_INFO info{};
+                if (!GetFileInformationByHandleEx(handle->Directory, FileStandardInfo, &info, sizeof(info)) ||
+                    !info.DeletePending) {
+                    handle->ReadFailed = true;
+                    std::fprintf(stderr, "[Foundation][System] Directory read failed, scheduling recovery: %s\n",
+                                 uv_strerror(error));
+                }
+                complete = false;
+            }
+            if (!complete) Changed(handle, nullptr, -1);
+        }
+#endif
+
         bool StartHandle(Watch* watch, Handle& handle, bool parent, std::string& error) {
             handle.Owner = watch;
             handle.Parent = parent;
+#if defined(_WIN32)
+            int result = uv_async_init(&Loop, &handle.Native, &DirectoryReady);
+#else
             int result = uv_fs_event_init(&Loop, &handle.Native);
+#endif
             if (result == 0) {
                 handle.Initialized = true;
                 ++watch->OpenHandles;
                 handle.Native.data = &handle;
                 const std::string& path = parent ? watch->ParentPath : watch->Path;
-                result = uv_fs_event_start(&handle.Native, &Changed, path.c_str(), 0);
+#if defined(_WIN32)
+                handle.Directory = CreateFileW(NativePath(path).make_preferred().c_str(), FILE_LIST_DIRECTORY,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
+                if (handle.Directory == INVALID_HANDLE_VALUE) {
+                    result = uv_translate_sys_error(GetLastError());
+                } else {
+                    handle.Io = CreateThreadpoolIo(handle.Directory, &DirectoryRead, &handle, nullptr);
+                    result = handle.Io ? StartRead(handle) : uv_translate_sys_error(GetLastError());
+                }
+#else
+                result = uv_fs_event_start(&handle.Native, [](uv_fs_event_t* native, const char* name, int, int status) {
+                    Changed(static_cast<Handle*>(native->data), name, status);
+                }, path.c_str(), 0);
+#endif
             }
             if (result != 0) {
                 error = uv_strerror(result);
